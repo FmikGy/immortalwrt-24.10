@@ -130,4 +130,19 @@ fi
 grep -q 'failed to disable mtkhnat' "$log" || fail "write failure was not logged"
 rmdir "$control"
 
+if [ $# -ge 2 ]; then
+	root=$2
+	reset_case
+	hnat=1
+	flow=1
+	printf '1\n' > "$control"
+	PATH="$stub:$PATH" IPKG_INSTROOT="$root" TEST_LOG="$log" \
+	TEST_CONTROL="$control" TEST_HNAT_ENABLED="$hnat" TEST_FLOW="$flow" \
+	TEST_FLOW_HW="$flow_hw" TEST_NFT_ACTIVE="$nft_active" \
+	AC2100_HNAT_CONTROL="$control" AC2100_HNAT_LOCK="$tmp/lock" \
+		sh "$root/etc/rc.common" "$init" reconcile || fail "rc.common reconcile failed"
+	assert_control 0
+	grep -q 'before a firewall ruleset' "$log" || fail "reconcile dispatch did not run"
+fi
+
 echo 'hnat init tests passed'

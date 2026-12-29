@@ -4,6 +4,10 @@
 START=55
 STOP=15
 
+if command -v extra_command >/dev/null 2>&1; then
+	extra_command "reconcile" "Stop HNAT while firewall flow offloading is enabled"
+fi
+
 control=${AC2100_HNAT_CONTROL:-/sys/module/mtkhnat/parameters/enable}
 lockfile=${AC2100_HNAT_LOCK:-/var/run/ac2100-hnat.lock}
 

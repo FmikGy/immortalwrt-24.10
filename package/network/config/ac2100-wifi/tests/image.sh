@@ -91,7 +91,7 @@ cmp package/kernel/ac2100-hnat/files/ac2100-hnat.init "$root/etc/init.d/ac2100-h
 cmp package/kernel/ac2100-hnat/files/etc/firewall4.d/pre/10-ac2100-hnat \
 	"$root/etc/firewall4.d/pre/10-ac2100-hnat"
 # 服务状态机、fw4 钩子、无线更新/中断和默认配置权限均用镜像内文件测试。
-sh package/kernel/ac2100-hnat/tests/hnat-init.sh "$root/etc/init.d/ac2100-hnat"
+sh package/kernel/ac2100-hnat/tests/hnat-init.sh "$root/etc/init.d/ac2100-hnat" "$root"
 sh package/kernel/ac2100-hnat/tests/fw4-hooks.sh "$root/sbin/fw4"
 sh "$pkg/tests/irq.sh" "$root/usr/libexec/ac2100/mt7615-irq"
 sh "$pkg/tests/defaults-perm.sh" "$root/etc/uci-defaults/90-ac2100-wireless"
