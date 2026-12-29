@@ -70,6 +70,8 @@ qemu-mipsel -L "$root" -0 ash "$root/bin/busybox" -n "$root/lib/netifd/wireless/
 test -x "$root/usr/libexec/ac2100/mt7615-irq"
 qemu-mipsel -L "$root" -0 ash "$root/bin/busybox" -n "$root/usr/libexec/ac2100/mt7615-irq"
 test -x "$root/etc/init.d/ac2100-bndstrg"
+test -x "$root/etc/firewall4.d/pre/10-ac2100-hnat"
+grep -q 'run_pre_hooks' "$root/sbin/fw4"
 test -x "$root/etc/rc.d/S10boot"
 test -x "$root/etc/rc.d/S20network"
 qemu-mipsel -L "$root" -0 ash "$root/bin/busybox" -n "$root/etc/uci-defaults/90-ac2100-wireless"
@@ -77,6 +79,7 @@ wireless="$root/www/luci-static/resources/view/network/wireless.js"
 node --check "$wireless"
 cmp "$pkg/wireless.js" "$wireless"
 node "$pkg/tests/menu.js" "$root"
+node "$pkg/tests/ui-deps.js"
 for name in etc/uci-defaults/90-ac2100-wireless etc/wireless/l1profile.dat \
 	usr/share/ac2100/defaults.uc usr/share/ac2100/profile.uc usr/share/ac2100/reload.uc \
 	lib/netifd/wireless/mtwifi.sh \
@@ -84,6 +87,18 @@ for name in etc/uci-defaults/90-ac2100-wireless etc/wireless/l1profile.dat \
 	cmp "$pkg/files/$name" "$root/$name"
 done
 cmp package/network/services/ac2100-bndstrg/files/ac2100-bndstrg.init "$root/etc/init.d/ac2100-bndstrg"
+cmp package/kernel/ac2100-hnat/files/ac2100-hnat.init "$root/etc/init.d/ac2100-hnat"
+cmp package/kernel/ac2100-hnat/files/etc/firewall4.d/pre/10-ac2100-hnat \
+	"$root/etc/firewall4.d/pre/10-ac2100-hnat"
+# 服务状态机、fw4 钩子、无线更新/中断和默认配置权限均用镜像内文件测试。
+sh package/kernel/ac2100-hnat/tests/hnat-init.sh "$root/etc/init.d/ac2100-hnat"
+sh package/kernel/ac2100-hnat/tests/fw4-hooks.sh "$root/sbin/fw4"
+sh "$pkg/tests/irq.sh" "$root/usr/libexec/ac2100/mt7615-irq"
+sh "$pkg/tests/defaults-perm.sh" "$root/etc/uci-defaults/90-ac2100-wireless"
+sh "$pkg/tests/mtwifi-live.sh" "$root/lib/netifd/wireless/mtwifi.sh"
+cc -std=c11 -Wall -Wextra -Werror \
+	package/network/services/ac2100-bndstrg/tests/btm_parse.c -o "$dest/btm-parse"
+"$dest/btm-parse"
 # 在独立目录中使用镜像内的 UCI，检查首次配置和重复执行。
 ucode=(qemu-mipsel -L "$root" "$root/usr/bin/ucode" -L "$root/usr/lib/ucode/*.so")
 initialize_wireless() {
@@ -154,9 +169,9 @@ for hook in register unregister rx tx flush; do
 	done
 done
 # 核对无线驱动、双频引导和硬件转发模块的版本。
-for spec in 'ac2100-wifi - 1.0-r6' \
-	'ac2100-bndstrg - 3.1.3-r1' "kmod-ac2100-hnat - $kernel_version.5.10.109-r2" \
-	"kmod-ac2100-mt7603e - $kernel_version.4.1.2.0-r5" "kmod-ac2100-mt7615d - $kernel_version.5.1.0.0-r3"; do
+for spec in 'ac2100-wifi - 1.0-r7' \
+	'ac2100-bndstrg - 3.1.3-r2' "kmod-ac2100-hnat - $kernel_version.5.10.109-r3" \
+	"kmod-ac2100-mt7603e - $kernel_version.4.1.2.0-r6" "kmod-ac2100-mt7615d - $kernel_version.5.1.0.0-r3"; do
 	grep -Fx "$spec" "$manifest"
 done
 for name in kmod-nf-conntrack firewall4; do

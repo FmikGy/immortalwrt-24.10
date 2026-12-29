@@ -2,14 +2,65 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
 
-# 让 5 GHz 接收队列与 CPU 0 的有线 NAPI 使用各自的页面片段缓存。
-read -r irq < /sys/class/net/rai0/device/irq
-case "$irq" in
-	''|0|*[!0-9]*) exit 1 ;;
+action=${1:-enable}
+sysdev=${AC2100_IRQ_SYSDEV:-/sys/class/net/rai0/device}
+proc=${AC2100_IRQ_PROC:-/proc/irq}
+state=${AC2100_IRQ_STATE:-/var/run/ac2100/rai0-irq}
+
+case "$action" in
+	enable) ;;
+	disable) ;;
+	*)
+		echo "usage: $0 enable|disable" >&2
+		exit 2
+	;;
 esac
-dir="/proc/irq/$irq"
-read -r allowed < "$dir/smp_affinity_list"
-read -r current < "$dir/effective_affinity_list"
-# 保留用户或其他服务已经指定的 CPU。
-[ "$allowed" = 0-3 ] && [ "$current" = 0 ] || exit 0
-echo 3 > "$dir/smp_affinity_list"
+
+if [ "$action" = enable ]; then
+	read -r irq < "$sysdev/irq"
+	case "$irq" in
+		''|0|*[!0-9]*) exit 1 ;;
+	esac
+	dir="$proc/$irq"
+	read -r allowed < "$dir/smp_affinity_list"
+	read -r current < "$dir/effective_affinity_list"
+
+	if [ -f "$state" ]; then
+		saved_irq= saved_affinity=
+		if read -r saved_irq saved_affinity < "$state" &&
+		   [ -n "$saved_affinity" ] && [ "$saved_irq" = "$irq" ]; then
+			exit 0
+		fi
+		rm -f "$state"
+	fi
+
+	# 保留用户或其他服务已经指定的 CPU。
+	[ "$allowed" = 0-3 ] && [ "$current" = 0 ] || exit 0
+	mkdir -p "${state%/*}"
+	printf '%s %s\n' "$irq" "$current" > "$state" || exit 1
+	if ! echo 3 > "$dir/smp_affinity_list"; then
+		rm -f "$state"
+		exit 1
+	fi
+else
+	[ -f "$state" ] || exit 0
+	saved_irq= saved_affinity=
+	if ! read -r saved_irq saved_affinity < "$state" ||
+	   [ -z "$saved_affinity" ]; then
+		rm -f "$state"
+		exit 1
+	fi
+	case "$saved_irq" in
+		''|0|*[!0-9]*)
+			rm -f "$state"
+			exit 1
+		;;
+	esac
+	dir="$proc/$saved_irq"
+	[ -d "$dir" ] || { rm -f "$state"; exit 0; }
+	read -r current < "$dir/effective_affinity_list"
+	if [ "$current" = 3 ]; then
+		echo "$saved_affinity" > "$dir/smp_affinity_list" || exit 1
+	fi
+	rm -f "$state"
+fi

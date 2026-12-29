@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "driver.h"
+#include "btm.h"
 
 #define STATUS_FILE "/var/run/ac2100/bndstrg.json"
 #define MAC "%02x:%02x:%02x:%02x:%02x:%02x"
@@ -265,33 +266,27 @@ static void client_status(struct radio *r, const struct client_status *status)
 
 static void receive_btm(struct radio *r, const uint8_t *buf, size_t len)
 {
-	/* 两款驱动分别使用 8 位和 32 位的 wnm_event.event_len。 */
-	size_t header = r->band == BAND_2G ? 2 : 5;
-	if (len < header || buf[0] != BTM_RESPONSE)
+	struct btm_parse_response response;
+	enum btm_parse_result parsed;
+
+	parsed = btm_parse_response(r->band, buf, len, r->index, &response);
+	if (parsed == BTM_PARSE_OTHER)
 		return;
-	uint32_t size = 0;
-	memcpy(&size, buf + 1, header - 1);
-	if (size != len - header || size <= sizeof(struct btm_response))
-		fail("%s invalid WNM response size", r->name);
-	const struct btm_response *rsp = (const void *)(buf + header);
-	if (rsp->ifindex != (unsigned)r->index || rsp->length != size - sizeof(*rsp))
-		fail("%s invalid BTM response", r->name);
-	struct client *c = find_client(rsp->addr, false);
+	if (parsed == BTM_PARSE_INVALID)
+		fail("%s invalid WNM response", r->name);
+
+	struct client *c = find_client(response.addr, false);
 	if (!c || c->pending != r || !c->waiting)
 		return;
-	/* MT7603E 在状态码前保留 DialogToken。仅有一个字节时，两侧均表示超时。 */
-	size_t status = r->band == BAND_2G ? 1 : 0;
-	if (rsp->length != 1 && rsp->length < status + 2)
-		fail("%s truncated BTM response", r->name);
 	c->waiting = false;
-	if (rsp->length == 1) {
+	if (response.timeout) {
 		r->timeouts++;
 		fprintf(stderr, "%s BTM timeout " MAC "\n", r->name, ADDRESS(c->addr));
-	} else if (rsp->payload[status]) {
+	} else if (response.status) {
 		r->rejected++;
 		c->pending = NULL;
 		fprintf(stderr, "%s BTM rejected " MAC " status=%u\n",
-			r->name, ADDRESS(c->addr), rsp->payload[status]);
+			r->name, ADDRESS(c->addr), response.status);
 	} else {
 		r->accepted++;
 		fprintf(stderr, "%s BTM accepted " MAC "\n", r->name, ADDRESS(c->addr));

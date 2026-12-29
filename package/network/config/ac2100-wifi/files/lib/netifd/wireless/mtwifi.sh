@@ -7,6 +7,7 @@ init_wireless_driver "$@"
 drv_mtwifi_init_device_config() {
 	config_add_string country
 	config_add_boolean bandsteering
+	config_add_boolean irq_affinity
 	config_add_int 'steer_rssi:integer' steer_dwell steer_cooldown
 }
 
@@ -66,6 +67,10 @@ mtwifi_close() {
 	for name in $opened; do
 		[ ! -d "/sys/class/net/$name" ] || ip link set dev "$name" down || return 1
 	done
+	if [ "$main" = rai0 ] && [ -x /usr/libexec/ac2100/mt7615-irq ]; then
+		/usr/libexec/ac2100/mt7615-irq disable ||
+			logger -t mtwifi "无法恢复 rai0 中断的 CPU 亲和性"
+	fi
 	# 两款驱动在首次打开主接口时根据 BssidNum 创建接入点。
 	if [ -d "/sys/module/$module" ]; then
 		rmmod "$module" || return 1
@@ -89,6 +94,24 @@ mtwifi_check_pair() {
 		fi
 		[ "$a" = "$b" ] || return 1
 	done
+}
+
+mtwifi_live_recover() {
+	if ! mtwifi_stop_radio; then
+		return 1
+	fi
+	live=0
+	mv -f "$profile.new" "$profile" || return 1
+	modprobe "$module" || {
+		mtwifi_close
+		return 1
+	}
+	return 0
+}
+
+mtwifi_update_failed() {
+	mtwifi_live_recover && return 0
+	return 1
 }
 
 mtwifi_update() {
@@ -119,13 +142,32 @@ mtwifi_update() {
 		return $?
 	fi
 	for key in $keys; do
-		json_select "$key" || return 1
-		json_get_var name name || return 1
-		json_get_var setting setting || return 1
-		iwpriv "$name" set "$setting" || return 1
-		json_select ..
+		if ! json_select "$key" || ! json_get_var name name ||
+		   ! json_get_var setting setting || ! iwpriv "$name" set "$setting"; then
+			mtwifi_update_failed && return 0
+			return 1
+		fi
+		if ! json_select ..; then
+			mtwifi_update_failed && return 0
+			return 1
+		fi
 	done
-	mv -f "$profile.new" "$profile"
+	if ! mv -f "$profile.new" "$profile"; then
+		mtwifi_update_failed && return 0
+		return 1
+	fi
+}
+
+mtwifi_irq_affinity() {
+	[ "$main" = rai0 ] || return 0
+	if [ "$(uci -q get wireless.ac2100_5g.irq_affinity)" = 1 ]; then
+		/usr/libexec/ac2100/mt7615-irq enable ||
+			logger -t mtwifi "无法设置 rai0 中断的 CPU 亲和性"
+	else
+		/usr/libexec/ac2100/mt7615-irq disable ||
+			logger -t mtwifi "无法恢复 rai0 中断的 CPU 亲和性"
+	fi
+	return 0
 }
 
 mtwifi_setup() {
@@ -165,11 +207,7 @@ mtwifi_setup() {
 		fi
 		return 1
 	fi
-	if [ "$live" != 1 ] && [ "$main" = rai0 ] &&
-	   [ "$(uci -q get wireless.ac2100_5g.irq_affinity)" = 1 ] &&
-	   ! /usr/libexec/ac2100/mt7615-irq; then
-		logger -t mtwifi "无法设置 rai0 中断的 CPU 亲和性"
-	fi
+	mtwifi_irq_affinity
 	if [ "$live" != 1 ] && ! printf '%s\n' "$opened" > "$state/$main"; then
 		mtwifi_close
 		return 1

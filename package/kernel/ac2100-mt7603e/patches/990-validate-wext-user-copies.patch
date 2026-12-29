@@ -1,0 +1,200 @@
+--- a/mt7603_wifi/ap/ap_cfg.c
++++ b/mt7603_wifi/ap/ap_cfg.c
+@@ -2360,23 +2360,27 @@
+ 			{
+ 				UCHAR PSK[64 + 1]; /* Add "\0" length */
+ 
+-				if (wrq->u.data.length < 65) {
+-					Status = copy_from_user(PSK,
+-								wrq->u.data.pointer,
+-								wrq->u.data.length);
+-					PSK[wrq->u.data.length] = '\0';
+-				} else
+-					PSK[0] = '\0';
++				if (wrq->u.data.length > LEN_PSK) {
++					Status = -EINVAL;
++					break;
++				}
++				if (copy_from_user(PSK, wrq->u.data.pointer,
++						   wrq->u.data.length)) {
++					Status = -EFAULT;
++					break;
++				}
++				Status = 0;
++				PSK[wrq->u.data.length] = '\0';
+ 
+ 				DBGPRINT(RT_DEBUG_TRACE, ("%s: PSK = %s\n",
+ 					__func__, PSK));
+ 				if (pObj->ioctl_if_type == INT_APCLI) {
+-					copy_from_user(pAd->ApCfg.ApCliTab[pObj->ioctl_if].PSK, wrq->u.data.pointer, wrq->u.data.length);
+-					pAd->ApCfg.ApCliTab[pObj->ioctl_if].PSK[wrq->u.data.length] = '\0';
++					NdisMoveMemory(pAd->ApCfg.ApCliTab[pObj->ioctl_if].PSK,
++						       PSK, wrq->u.data.length + 1);
+ 					pAd->ApCfg.ApCliTab[pObj->ioctl_if].PSKLen = wrq->u.data.length;
+ 				} else if ((pObj->ioctl_if_type == INT_MAIN || pObj->ioctl_if_type == INT_MBSSID)) {
+-					copy_from_user(pAd->ApCfg.MBSSID[pObj->ioctl_if].WPAKeyString, wrq->u.data.pointer, wrq->u.data.length);
+-					pAd->ApCfg.MBSSID[pObj->ioctl_if].WPAKeyString[wrq->u.data.length] = '\0';
++					NdisMoveMemory(pAd->ApCfg.MBSSID[pObj->ioctl_if].WPAKeyString,
++						       PSK, wrq->u.data.length + 1);
+ 					ap_security_init(pAd, &pAd->ApCfg.MBSSID[pObj->ioctl_if].wdev, pObj->ioctl_if);
+ 				}
+ #ifdef CONFIG_AP_SUPPORT
+@@ -2400,11 +2404,10 @@
+ 
+ 					if (pWscControl) {
+ 						NdisZeroMemory(pWscControl->WpaPsk, 64);
+-							pWscControl->WpaPskLen = 0;
++						pWscControl->WpaPskLen = 0;
+ 						pWscControl->WpaPskLen = wrq->u.data.length;
+-						Status = copy_from_user(pWscControl->WpaPsk,
+-									wrq->u.data.pointer,
+-									wrq->u.data.length);
++						NdisMoveMemory(pWscControl->WpaPsk, PSK,
++							       wrq->u.data.length);
+ 						DBGPRINT(RT_DEBUG_TRACE, ("%s: PSK = %s\n",
+ 							__func__, pWscControl->WpaPsk));
+ 					}
+@@ -4842,6 +4845,10 @@
+ 			BSS_STRUCT *pMbss = &pAd->ApCfg.MBSSID[apidx];
+ 
+ 			os_alloc_mem(pAd, (UCHAR * *) &pMbssStat, sizeof(MBSS_STATISTICS));
++			if (pMbssStat == NULL) {
++				Status = -ENOMEM;
++				break;
++			}
+ 			NdisZeroMemory(pMbssStat, sizeof(MBSS_STATISTICS));
+ 
+ 			pMbssStat->TransmittedByteCount = pMbss->TransmittedByteCount;
+@@ -4859,7 +4866,8 @@
+ 			pMbssStat->bcPktsTx=  pMbss->bcPktsTx;
+ 			pMbssStat->bcPktsRx=  pMbss->bcPktsRx;
+ 			wrq->u.data.length = sizeof(MBSS_STATISTICS);
+-			copy_to_user(wrq->u.data.pointer, pMbssStat, wrq->u.data.length);
++			Status = copy_to_user(wrq->u.data.pointer, pMbssStat, wrq->u.data.length) ?
++				 -EFAULT : 0;
+ 			os_free_mem(pAd, pMbssStat);
+ 		}
+ 		break;
+@@ -9617,9 +9625,10 @@
+     }
+     else
+     {
+-    	//UINT32 len;
+-
+-        /*len = */copy_from_user(&MacAddr, wrq->u.data.pointer, wrq->u.data.length);
++        if (copy_from_user(&MacAddr, wrq->u.data.pointer, wrq->u.data.length)) {
++            DBGPRINT(RT_DEBUG_ERROR, ("RTMPIoctlStaticWepCopy: copy_from_user() fail\n"));
++            return;
++        }
+         pEntry = MacTableLookup(pAd, MacAddr);
+         if (!pEntry)
+         {
+@@ -9722,7 +9731,10 @@
+ 	}
+ 	else
+ 	{
+-		copy_from_user(&macBuf, wrq->u.data.pointer, wrq->u.data.length);
++		if (copy_from_user(&macBuf, wrq->u.data.pointer, wrq->u.data.length)) {
++			DBGPRINT(RT_DEBUG_ERROR, ("%s: copy_from_user() fail\n", __FUNCTION__));
++			return;
++		}
+ 		pEntry = MacTableLookup(pAd, macBuf.StaAddr);
+ 
+ 		if (pEntry != NULL)
+@@ -10881,7 +10893,8 @@
+ #endif/* DOT11U_INTERWORKING */
+     /* Copy the information into the user buffer */
+     wrq->u.data.length = strlen(msg);
+-    /*Status = */copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length);
++    if (copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length))
++        DBGPRINT(RT_DEBUG_ERROR, ("%s: copy_to_user() fail\n", __FUNCTION__));
+ 
+ 	os_free_mem(NULL, msg);
+ 
+--- a/mt7603_wifi/os/linux/ap_ioctl.c
++++ b/mt7603_wifi/os/linux/ap_ioctl.c
+@@ -323,7 +323,10 @@
+ 				prange->max_qual.qual = 100;
+ 				prange->max_qual.level = 0; /* dB */
+ 				prange->max_qual.noise = 0; /* dB */
+-				/*len =*/ copy_to_user(wrq->u.data.pointer, prange, sizeof(struct iw_range));
++				if (wrq->u.data.length > sizeof(struct iw_range))
++					wrq->u.data.length = sizeof(struct iw_range);
++				Status = copy_to_user(wrq->u.data.pointer, prange,
++						      wrq->u.data.length) ? -EFAULT : 0;
+ 				os_free_mem(NULL, prange);
+ 		    }
+ 		    break;
+--- a/mt7603_wifi/common/cmm_info.c
++++ b/mt7603_wifi/common/cmm_info.c
+@@ -1791,7 +1791,12 @@
+ 
+ 	if (wrq->u.data.length > 1) {
+ #ifdef LINUX
+-		copy_from_user(arg, wrq->u.data.pointer, (wrq->u.data.length > 255) ? 255 : wrq->u.data.length);
++		if (copy_from_user(arg, wrq->u.data.pointer,
++				   (wrq->u.data.length > 255) ? 255 : wrq->u.data.length)) {
++			DBGPRINT(RT_DEBUG_ERROR, ("%s: copy_from_user() fail\n", __FUNCTION__));
++			os_free_mem(NULL, mpool);
++			return;
++		}
+ #else
+ 		NdisMoveMemory(arg, wrq->u.data.pointer, (wrq->u.data.length > 255) ? 255 : wrq->u.data.length);
+ #endif /* LINUX */
+@@ -3237,7 +3242,8 @@
+ 		wrq->u.data.length = strlen(msg);
+ 	else 
+ 		wrq->u.data.length = last_msg_len;
+-	/*Status =*/ copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length);
++	if (copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length))
++		DBGPRINT(RT_DEBUG_ERROR, ("%s: copy_to_user() fail\n", __FUNCTION__));
+ 
+ 	DBGPRINT(RT_DEBUG_TRACE, ("RTMPIoctlGetSiteSurvey - wrq->u.data.length = %d\n", wrq->u.data.length));
+ 	os_free_mem(NULL, (PUCHAR)msg);	
+--- a/mt7603_wifi/common/rrm.c
++++ b/mt7603_wifi/common/rrm.c
+@@ -1077,13 +1077,19 @@
+ 	p_rrm_command_t p_rrm_command = NULL;
+ 	int status = NDIS_STATUS_FAILURE;
+ 
++	if (wrq->u.data.length < sizeof(*p_rrm_command))
++		return NDIS_STATUS_FAILURE;
+ 	os_alloc_mem(NULL, (UCHAR **)&p_rrm_command, wrq->u.data.length);
+ 	if (p_rrm_command == NULL) {
+ 		DBGPRINT(RT_DEBUG_TRACE, ("!!!(%s) : no memory!!!\n", __func__));
+ 		return NDIS_STATUS_FAILURE;
+ 	}
+ 
+-	copy_from_user(p_rrm_command, wrq->u.data.pointer, wrq->u.data.length);
++	if (copy_from_user(p_rrm_command, wrq->u.data.pointer, wrq->u.data.length)) {
++		DBGPRINT(RT_DEBUG_TRACE, ("!!!(%s) : copy_from_user() fail!!!\n", __func__));
++		os_free_mem(NULL, p_rrm_command);
++		return NDIS_STATUS_FAILURE;
++	}
+ 
+ 	switch (p_rrm_command->command_id) {
+ 	case OID_802_11_RRM_CMD_ENABLE:
+--- a/mt7603_wifi/common/wnm.c
++++ b/mt7603_wifi/common/wnm.c
+@@ -2294,9 +2294,10 @@
+ 		for (loop = 0, macptr = rstrtok(tmpbuf, ";");
+ 				(macptr && loop < MAX_MBSSID_NUM(pAd));
+ 					macptr = rstrtok(NULL, ";"), loop++) {
+-			LONG Enable;
++			LONG Enable = 0;
+ 
+-			kstrtol(macptr, 10, &Enable);
++			if (kstrtol(macptr, 10, &Enable))
++				Enable = 0;
+ 			pAd->ApCfg.MBSSID[loop].WNMCtrl.WNMBTMEnable =
+ 				(Enable > 0) ? TRUE : FALSE;
+ 			DBGPRINT(RT_DEBUG_TRACE, ("%s::(bDot11vWNMEnable[%d]=%d\n",
+--- a/mt7603_wifi_ap/Makefile
++++ b/mt7603_wifi_ap/Makefile
+@@ -1014,3 +1014,6 @@
+ 
+ MODULE_FLAGS=$(EXTRA_CFLAGS)
+ export MODULE_FLAGS
++
++# Reject ignored user-copy return values in this out-of-tree vendor driver.
++ccflags-y += -Werror=unused-result

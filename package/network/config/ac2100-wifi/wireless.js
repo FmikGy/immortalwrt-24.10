@@ -51,7 +51,17 @@ function syncAndValidateRadios(bands, edited) {
 	}
 }
 
-function addRadio(section, band) {
+/*
+ * A section may alias fields from the other UCI section through ucisection,
+ * but LuCI still renders every field under this NamedSection's ID. Use fully
+ * qualified dependency IDs instead of letting the form derive one from the
+ * aliased ucisection.
+ */
+function dependency(sectionId, option) {
+	return 'wireless.' + sectionId + '.' + option;
+}
+
+function addRadio(section, band, sectionId) {
 	const five = band === '5g';
 	const device = 'ac2100_' + band;
 	const label = five ? '5 GHz · MT7615D' : '2.4 GHz · MT7603E';
@@ -68,13 +78,13 @@ function addRadio(section, band) {
 	o.rmempty = false;
 
 	const countryField = option(form.Value, 'country', _('国家或地区代码'), _('请填写所在地区的两个字母代码。'));
-	countryField.depends(band + '_disabled', '0');
+	countryField.depends(dependency(sectionId, band + '_disabled'), '0');
 	countryField.validate = (id, value) => /^[A-Z]{2}$/.test(value) || _('请输入两个大写字母');
 	countryField.rmempty = false;
 	countryField.retain = true;
 
 	const channelField = option(form.ListValue, 'channel', _('信道'));
-	channelField.depends(band + '_disabled', '0');
+	channelField.depends(dependency(sectionId, band + '_disabled'), '0');
 	channelField.value('', _('请选择'));
 	const channels = five ? [36, 40, 44, 48, 149, 153, 157, 161, 165] :
 		Array.from({ length: 13 }, (_, i) => i + 1);
@@ -92,7 +102,7 @@ function addRadio(section, band) {
 	};
 
 	o = option(form.ListValue, 'htmode', _('信道宽度'));
-	o.depends(band + '_disabled', '0');
+	o.depends(dependency(sectionId, band + '_disabled'), '0');
 	o.value('', _('请选择'));
 	for (const width of five ? [20, 40, 80] : [20, 40])
 		o.value((five ? 'VHT' : 'HT') + width, width + ' MHz');
@@ -103,9 +113,14 @@ function addRadio(section, band) {
 		if (!value) return _('请指定信道宽度');
 		return channel !== '165' || value === 'VHT20' || _('信道 165 仅支持 20 MHz');
 	};
+	if (five) {
+		o = option(form.Flag, 'irq_affinity', _('中断亲和性优化'),
+			_('将 5 GHz 接收中断移到空闲 CPU。关闭时恢复首次设置前的亲和性。'));
+		o.rmempty = false;
+	}
 }
 
-function addSteering(section) {
+function addSteering(section, sectionId) {
 	section.tab('steering', _('双频引导'));
 	let o = section.taboption('steering', form.Flag, 'bandsteering', _('启用双频引导'),
 		_('启用后，两个频段共用 2.4 GHz 主网络的名称、所属网络和认证设置，并自动启用 802.11k/v。编辑任一主网络时，另一频段会同步更新。'));
@@ -125,7 +140,7 @@ function addSteering(section) {
 			o.ucisection = 'ac2100_5g';
 			o.ucioption = 'steer_rssi';
 		}
-		o.depends('bandsteering', '1');
+		o.depends(dependency(sectionId, 'bandsteering'), '1');
 		o.retain = true;
 		o.datatype = 'and(integer,range(' + min + ',' + max + '))';
 		o.placeholder = hint;
@@ -225,11 +240,12 @@ return view.extend({
 		const bands = ['2g', '5g'].filter(band => uci.get('wireless', 'ac2100_' + band, 'type') === 'mtwifi');
 		if (!bands.length)
 			throw new Error(_('未找到 AC2100 无线设备配置。'));
-		const radios = m.section(form.NamedSection, 'ac2100_' + bands[0], 'wifi-device');
+		const radioSection = 'ac2100_' + bands[0];
+		const radios = m.section(form.NamedSection, radioSection, 'wifi-device');
 		for (const band of bands)
-			addRadio(radios, band);
+			addRadio(radios, band, radioSection);
 		if (bands.length === 2)
-			addSteering(radios);
+			addSteering(radios, radioSection);
 		addNetworks(m, radios, bands);
 		m.parse = async function() {
 			await form.Map.prototype.parse.call(this);
@@ -242,32 +258,42 @@ return view.extend({
 			].map(title => E('th', { 'class': 'th' }, title)))
 		]);
 		poll.add(async () => {
-			const services = await serviceList('ac2100-bndstrg');
-			const instances = services['ac2100-bndstrg']?.instances || {};
-			if (Object.values(instances).some(i => i.running)) {
-				const [state, info] = await Promise.all([
-					fs.read('/var/run/ac2100/bndstrg.json'), systemInfo()
-				]);
-				const steering = JSON.parse(state);
-				status.textContent = steering.ready && info.uptime - steering.updated < 10
-					? _('双频引导已连接两个无线接口') : _('双频引导正在等待驱动响应');
+			try {
+				const services = await serviceList('ac2100-bndstrg');
+				const instances = services['ac2100-bndstrg']?.instances || {};
+				if (Object.values(instances).some(i => i.running)) {
+					const [state, info] = await Promise.all([
+						fs.read('/var/run/ac2100/bndstrg.json'), systemInfo()
+					]);
+					const steering = JSON.parse(state);
+					status.textContent = steering.ready && info.uptime - steering.updated < 10
+						? _('双频引导已连接两个无线接口') : _('双频引导正在等待驱动响应');
+				}
+				else
+					status.textContent = _('双频引导服务未运行');
 			}
-			else
-				status.textContent = _('双频引导服务未运行');
+			catch (e) {
+				status.textContent = _('双频引导状态暂不可用');
+			}
 		}, 5);
 		poll.add(async () => {
-			const result = await fs.exec('/usr/sbin/ac2100-wifi-status');
-			if (result.code !== 0) {
-				cbi_update_table(table, [], _('无线状态读取失败'));
-				return;
+			try {
+				const result = await fs.exec('/usr/sbin/ac2100-wifi-status');
+				if (result.code !== 0) {
+					cbi_update_table(table, [], _('无线状态读取失败'));
+					return;
+				}
+				const rows = [];
+				for (const [name, clients] of Object.entries(JSON.parse(result.stdout)))
+					for (const c of clients)
+						rows.push([name, c.mac, c.rssi ?? '—',
+							(c.tx_bw ?? '—') + ' / ' + (c.rx_bw ?? '—'),
+							(c.tx_rate ?? '—') + ' / ' + (c.rx_rate ?? '—')]);
+				cbi_update_table(table, rows, _('当前没有已连接的客户端'));
 			}
-			const rows = [];
-			for (const [name, clients] of Object.entries(JSON.parse(result.stdout)))
-				for (const c of clients)
-					rows.push([name, c.mac, c.rssi ?? '—',
-						(c.tx_bw ?? '—') + ' / ' + (c.rx_bw ?? '—'),
-						(c.tx_rate ?? '—') + ' / ' + (c.rx_rate ?? '—')]);
-			cbi_update_table(table, rows, _('当前没有已连接的客户端'));
+			catch (e) {
+				cbi_update_table(table, [], _('无线状态读取失败'));
+			}
 		}, 5);
 		return E('div', [ await m.render(), E('h3', _('已连接的设备')), status, table ]);
 	}

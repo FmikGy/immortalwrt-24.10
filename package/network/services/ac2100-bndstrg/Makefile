@@ -4,8 +4,9 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ac2100-bndstrg
 PKG_VERSION:=3.1.3
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=GPL-2.0-only
+PKG_FILE_DEPENDS:=./src/btm.h ./src/bndstrg.c ./src/driver.h
 AC2100_DEVICE_DEPENDS:=@(TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-ac2100||TARGET_ramips_mt7621_DEVICE_xiaomi_redmi-router-ac2100)
 
 include $(INCLUDE_DIR)/package.mk
