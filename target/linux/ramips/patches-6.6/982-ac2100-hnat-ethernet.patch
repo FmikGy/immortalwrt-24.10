@@ -1,0 +1,285 @@
+Port the AC2100 SDK HNAT receive/transmit hooks to the OpenWrt 24.10
+Linux 6.6 Ethernet driver while keeping the DSA and mtk_eth_soc paths.
+The vendor HNAT module owns the PPE; native offload is disabled only for
+this device and only when CONFIG_AC2100_SDK_HNAT is selected.
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -30,6 +30,7 @@
+ #include <net/dst_metadata.h>
+ #include <net/gso.h>
+ #include <net/page_pool/helpers.h>
++#include <linux/ac2100_hnat.h>
+ 
+ #include "mtk_eth_soc.h"
+ #include "mtk_wed.h"
+@@ -45,6 +46,11 @@
+ 				  offsetof(struct mtk_hw_stats, xdp_stats.x) / \
+ 				  sizeof(u64) }
+ 
++static bool mtk_uses_ac2100_hnat(const struct mtk_eth *eth)
++{
++	return IS_ENABLED(CONFIG_AC2100_SDK_HNAT) && eth->soc->ac2100_hnat;
++}
++
+ static const struct mtk_reg_map mtk_reg_map = {
+ 	.tx_irq_mask		= 0x1a1c,
+ 	.tx_irq_status		= 0x1a18,
+@@ -1461,7 +1467,8 @@
+ 		data |= TX_DMA_LS0;
+ 	WRITE_ONCE(desc->txd3, data);
+ 
+-	data = (mac->id + 1) << TX_DMA_FPORT_SHIFT; /* forward port */
++	data = (info->to_ppe ? TX_DMA_FPORT_PPE_V1 : mac->id + 1) <<
++	       TX_DMA_FPORT_SHIFT; /* forward port */
+ 	if (info->first) {
+ 		if (info->gso)
+ 			data |= TX_DMA_TSO;
+@@ -1566,7 +1573,11 @@
+ 	int i, n_desc = 1;
+ 	int queue = skb_get_queue_mapping(skb);
+ 	int k = 0;
++	bool to_ppe = mtk_uses_ac2100_hnat(eth) && ac2100_hnat_is_to_ppe(skb);
+ 
++	if (unlikely(to_ppe && !ac2100_hnat_active()))
++		return -ENETDOWN;
++
+ 	txq = netdev_get_tx_queue(dev, queue);
+ 	itxd = ring->next_free;
+ 	itxd_pdma = qdma_to_pdma(ring, itxd);
+@@ -1575,6 +1586,7 @@
+ 
+ 	itx_buf = mtk_desc_to_tx_buf(ring, itxd, soc->tx.desc_size);
+ 	memset(itx_buf, 0, sizeof(*itx_buf));
++	txd_info.to_ppe = to_ppe;
+ 
+ 	txd_info.addr = dma_map_single(eth->dma_dev, skb->data, txd_info.size,
+ 				       DMA_TO_DEVICE);
+@@ -1616,6 +1628,7 @@
+ 			txd_info.size = min_t(unsigned int, frag_size,
+ 					      soc->tx.dma_max_len);
+ 			txd_info.qid = queue;
++			txd_info.to_ppe = to_ppe;
+ 			txd_info.last = i == skb_shinfo(skb)->nr_frags - 1 &&
+ 					!(frag_size - txd_info.size);
+ 			txd_info.addr = skb_frag_dma_map(eth->dma_dev, frag,
+@@ -2242,6 +2255,10 @@
+ 			default:
+ 				break;
+ 			}
++		} else if (mtk_uses_ac2100_hnat(eth) &&
++			   RX_DMA_GET_SPORT(trxd.rxd4) == PSE_QDMA_TX_PORT) {
++			/* 无线回送报文来自 QDMA，使用第一个 GMAC 接收。 */
++			mac = MTK_GMAC1_ID;
+ 		} else if (!MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628) &&
+ 			   !(trxd.rxd4 & RX_DMA_SPECIAL_TAG)) {
+ 			mac = RX_DMA_GET_SPORT(trxd.rxd4) - 1;
+@@ -2361,6 +2378,12 @@
+ 			skb->ip_summed = CHECKSUM_UNNECESSARY;
+ 		else
+ 			skb_checksum_none_assert(skb);
++
++		/* 保留完整以太网头和 DSA 标签，供 SDK 处理 PPE 返回的报文。 */
++		if (mtk_uses_ac2100_hnat(eth) &&
++		    ac2100_hnat_eth_rx(skb, trxd.rxd4))
++			goto skip_rx;
++
+ 		skb->protocol = eth_type_trans(skb, netdev);
+ 
+ 		/* When using VLAN untagging in combination with DSA, the
+@@ -2375,7 +2398,8 @@
+ 				skb_dst_set_noref(skb, &eth->dsa_meta[port]->dst);
+ 		}
+ 
+-		if (reason == MTK_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
++		if (!mtk_uses_ac2100_hnat(eth) &&
++		    reason == MTK_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+ 			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash);
+ 
+ 		skb_record_rx_queue(skb, 0);
+@@ -3571,6 +3595,8 @@
+ 
+ 	return max_mtu;
+ }
++
++static void mtk_shutdown_dma(struct mtk_eth *eth);
+ 
+ static int mtk_open(struct net_device *dev)
+ {
+@@ -3632,6 +3658,20 @@
+ 		for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 			mtk_ppe_update_mtu(eth->ppe[i], mtu);
+ 
++		if (mtk_uses_ac2100_hnat(eth)) {
++			err = ac2100_hnat_fe_start(eth->base, eth->dma_dev);
++			if (err) {
++				netdev_err(dev, "AC2100 HNAT start failed: %d\n", err);
++				for (i = 0; i < MTK_MAX_DEVS; i++)
++					mtk_gdm_config(eth, i, MTK_GDMA_DROP_ALL);
++				mtk_shutdown_dma(eth);
++				phylink_disconnect_phy(mac->phylink);
++				if (mac->pextp)
++					phy_power_off(mac->pextp);
++				return err;
++			}
++		}
++
+ 		napi_enable(&eth->tx_napi);
+ 		napi_enable(&eth->rx_napi);
+ 		mtk_tx_irq_enable(eth, MTK_TX_DONE_INT);
+@@ -3644,6 +3684,11 @@
+ 	phylink_start(mac->phylink);
+ 	netif_tx_start_all_queues(dev);
+ 
++	if (mtk_uses_ac2100_hnat(eth)) {
++		mac->ac2100_open = true;
++		return 0;
++	}
++
+ 	if (mtk_is_netsys_v2_or_greater(eth))
+ 		return 0;
+ 
+@@ -3698,6 +3743,15 @@
+ 		}
+ 		break;
+ 	}
++}
++
++static void mtk_shutdown_dma(struct mtk_eth *eth)
++{
++	if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
++		mtk_stop_dma(eth, eth->soc->reg_map->qdma.glo_cfg);
++	mtk_stop_dma(eth, eth->soc->reg_map->pdma.glo_cfg);
++
++	mtk_dma_free(eth);
+ }
+ 
+ static int mtk_stop(struct net_device *dev)
+@@ -3706,6 +3760,13 @@
+ 	struct mtk_eth *eth = mac->hw;
+ 	int i;
+ 
++	/* 复位后启动失败时，dev_close 会再次调用此函数。 */
++	if (mtk_uses_ac2100_hnat(eth)) {
++		if (!mac->ac2100_open)
++			return 0;
++		mac->ac2100_open = false;
++	}
++
+ 	phylink_stop(mac->phylink);
+ 
+ 	netif_tx_disable(dev);
+@@ -3727,12 +3788,10 @@
+ 	cancel_work_sync(&eth->rx_dim.work);
+ 	cancel_work_sync(&eth->tx_dim.work);
+ 
+-	if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
+-		mtk_stop_dma(eth, eth->soc->reg_map->qdma.glo_cfg);
+-	mtk_stop_dma(eth, eth->soc->reg_map->pdma.glo_cfg);
++	if (mtk_uses_ac2100_hnat(eth))
++		ac2100_hnat_fe_stop();
++	mtk_shutdown_dma(eth);
+ 
+-	mtk_dma_free(eth);
+-
+ 	for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 		mtk_ppe_stop(eth->ppe[i]);
+ 
+@@ -4191,7 +4250,12 @@
+ 	 */
+ 	val = mtk_r32(eth, MTK_CDMQ_IG_CTRL);
+ 	mtk_w32(eth, val | MTK_CDMQ_STAG_EN, MTK_CDMQ_IG_CTRL);
+-	if (mtk_is_netsys_v1(eth)) {
++	if (mtk_uses_ac2100_hnat(eth)) {
++		/* LAN 使用 DSA，WAN 直连 PHY，两个端口共用 PDMA。 */
++		val = mtk_r32(eth, MTK_CDMP_IG_CTRL);
++		mtk_w32(eth, val & ~MTK_CDMP_STAG_EN, MTK_CDMP_IG_CTRL);
++		mtk_w32(eth, 0, MTK_CDMP_EG_CTRL);
++	} else if (mtk_is_netsys_v1(eth)) {
+ 		val = mtk_r32(eth, MTK_CDMP_IG_CTRL);
+ 		mtk_w32(eth, val | MTK_CDMP_STAG_EN, MTK_CDMP_IG_CTRL);
+ 
+@@ -5084,6 +5148,29 @@
+ 	}
+ 
+ 	return 0;
++}
++
++static bool mtk_ac2100_hnat_enabled(struct device *dev)
++{
++	struct device_node *hnat, *fe = NULL;
++	bool enabled = false;
++
++	if (!IS_ENABLED(CONFIG_AC2100_SDK_HNAT) ||
++	    (!of_machine_is_compatible("xiaomi,mi-router-ac2100") &&
++	     !of_machine_is_compatible("xiaomi,redmi-router-ac2100")) ||
++	    !of_device_is_compatible(dev->of_node, "mediatek,mt7621-eth"))
++		return false;
++
++	hnat = of_find_compatible_node(NULL, NULL, "mediatek,mtk-hnat_v1");
++	if (!hnat || !of_device_is_available(hnat))
++		goto out;
++	fe = of_parse_phandle(hnat, "mediatek,eth", 0);
++	enabled = fe == dev->of_node;
++
++out:
++	of_node_put(fe);
++	of_node_put(hnat);
++	return enabled;
+ }
+ 
+ static int mtk_probe(struct platform_device *pdev)
+@@ -5098,7 +5185,20 @@
+ 		return -ENOMEM;
+ 
+ 	eth->soc = of_device_get_match_data(&pdev->dev);
++	if (mtk_ac2100_hnat_enabled(&pdev->dev)) {
++		struct mtk_soc_data *soc;
+ 
++		/* 仅此 FE 由 SDK 管理 PPE，跳过原生流表和 TC 硬件卸载。 */
++		soc = devm_kmemdup(&pdev->dev, eth->soc, sizeof(*soc), GFP_KERNEL);
++		if (!soc)
++			return -ENOMEM;
++		soc->offload_version = 0;
++		soc->ppe_num = 0;
++		soc->hw_features &= ~NETIF_F_HW_TC;
++		soc->ac2100_hnat = true;
++		eth->soc = soc;
++	}
++
+ 	eth->dev = &pdev->dev;
+ 	eth->dma_dev = &pdev->dev;
+ 	eth->base = devm_platform_ioremap_resource(pdev, 0);
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -333,6 +333,7 @@
+ #define TX_DMA_TSO		BIT(28)
+ #define TX_DMA_FPORT_SHIFT	25
+ #define TX_DMA_FPORT_MASK	0x7
++#define TX_DMA_FPORT_PPE_V1	4
+ #define TX_DMA_INS_VLAN		BIT(16)
+ 
+ /* QDMA descriptor txd3 */
+@@ -1157,6 +1158,7 @@
+ 	u8		vlan:1;
+ 	u8		first:1;
+ 	u8		last:1;
++	u8		to_ppe:1;
+ };
+ 
+ struct mtk_reg_map {
+@@ -1240,6 +1242,7 @@
+ 	netdev_features_t hw_features;
+ 	bool		has_accounting;
+ 	bool		disable_pll_modes;
++	bool		ac2100_hnat;
+ 	struct {
+ 		u32	desc_size;
+ 		u32	dma_max_len;
+@@ -1399,6 +1402,7 @@
+ 	int				hwlro_ip_cnt;
+ 	unsigned int			syscfg0;
+ 	struct notifier_block		device_notifier;
++	bool				ac2100_open;
+ };
+ 
+ /* the struct describing the SoC. these are declared in the soc_xyz.c files */

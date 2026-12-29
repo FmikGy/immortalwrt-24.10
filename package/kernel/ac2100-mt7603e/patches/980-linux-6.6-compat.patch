@@ -1,0 +1,41 @@
+--- a/mt7603_wifi_ap/ac2100_eeprom.c
++++ b/mt7603_wifi_ap/ac2100_eeprom.c
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include <linux/nvmem-consumer.h>
+-#include <linux/unaligned.h>
++#include <asm/unaligned.h>
+ #include "rt_config.h"
+ 
+ NDIS_STATUS rtmp_nv_init(RTMP_ADAPTER *ad)
+--- a/mt7603_wifi/include/rtmp_timer.h
++++ b/mt7603_wifi/include/rtmp_timer.h
+@@ -102,7 +102,7 @@
+ #define BUILD_TIMER_FUNCTION(_func)										\
+ 	void rtmp_timer_##_func(struct timer_list *_timer)										\
+ 	{																			\
+-		PRALINK_TIMER_STRUCT	_pTimer = timer_container_of(_pTimer, _timer, TimerObj);	\
++		PRALINK_TIMER_STRUCT	_pTimer = from_timer(_pTimer, _timer, TimerObj);	\
+ 		RTMP_TIMER_TASK_ENTRY	*_pQNode;										\
+ 		RTMP_ADAPTER			*_pAd;											\
+ 		\
+@@ -116,7 +116,7 @@
+ #define BUILD_TIMER_FUNCTION(_func)										\
+ void rtmp_timer_##_func(struct timer_list *timer)			\
+ {																			\
+-	PRALINK_TIMER_STRUCT pTimer = timer_container_of(pTimer, timer, TimerObj);	\
++	PRALINK_TIMER_STRUCT pTimer = from_timer(pTimer, timer, TimerObj);	\
+ 	bool periodic = pTimer->PeriodicType;						\
+ 																			\
+ 	_func(NULL, (PVOID) pTimer->cookie, NULL, pTimer); 							\
+--- a/mt7603_wifi/include/os/rt_linux.h
++++ b/mt7603_wifi/include/os/rt_linux.h
+@@ -64,7 +64,7 @@
+ #include <linux/unistd.h>
+ #include <asm/uaccess.h>
+ #include <asm/types.h>
+-#include <linux/unaligned.h>
++#include <asm/unaligned.h>
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,27)
+ #include <linux/pid.h>

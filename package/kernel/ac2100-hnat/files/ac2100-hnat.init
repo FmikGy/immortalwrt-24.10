@@ -1,0 +1,45 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+START=55
+STOP=15
+
+control=/sys/module/mtkhnat/parameters/enable
+
+is_enabled() {
+	[ "$(uci -q get ac2100_hnat.main.enabled)" = 1 ]
+}
+
+firewall_offload_enabled() {
+	[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = 1 ] ||
+		[ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = 1 ]
+}
+
+start() {
+	is_enabled || {
+		[ ! -e "$control" ] || echo 0 > "$control"
+		return 0
+	}
+	if firewall_offload_enabled; then
+		logger -t ac2100-hnat "refusing to start while firewall4 flow offloading is enabled"
+		[ ! -e "$control" ] || echo 0 > "$control"
+		return 0
+	fi
+	modprobe mtkhnat || {
+		logger -t ac2100-hnat "failed to load mtkhnat"
+		return 1
+	}
+	if ! echo 1 > "$control"; then
+		logger -t ac2100-hnat "failed to activate mtkhnat"
+		return 1
+	fi
+}
+
+stop() {
+	[ ! -e "$control" ] || echo 0 > "$control"
+}
+
+reload() {
+	stop
+	start
+}

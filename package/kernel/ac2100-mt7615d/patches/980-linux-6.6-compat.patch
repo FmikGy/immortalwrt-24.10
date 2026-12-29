@@ -1,0 +1,31 @@
+--- a/mt_wifi/include/os/rt_linux.h
++++ b/mt_wifi/include/os/rt_linux.h
+@@ -70,7 +70,7 @@
+ #include <linux/unistd.h>
+ #include <asm/uaccess.h>
+ #include <asm/types.h>
+-#include <linux/unaligned.h>
++#include <asm/unaligned.h>
+ 
+ #include <linux/pid.h>
+ 
+--- a/mt_wifi/embedded/include/rtmp_timer.h
++++ b/mt_wifi/embedded/include/rtmp_timer.h
+@@ -111,7 +111,7 @@
+ 	void rtmp_timer_##_func(struct timer_list *_timer)                     \
+ 	{                                                                      \
+ 		PRALINK_TIMER_STRUCT _pTimer =                                 \
+-			timer_container_of(_pTimer, _timer, TimerObj);         \
++			from_timer(_pTimer, _timer, TimerObj);         \
+ 		RTMP_TIMER_TASK_ENTRY *_pQNode;                                \
+ 		RTMP_ADAPTER *_pAd;                                            \
+                                                                                \
+@@ -145,7 +145,7 @@
+ 	void rtmp_timer_##_func(struct timer_list *_timer)                     \
+ 	{                                                                      \
+ 		PRALINK_TIMER_STRUCT pTimer =                                  \
+-			timer_container_of(pTimer, _timer, TimerObj);          \
++			from_timer(pTimer, _timer, TimerObj);          \
+ 		BOOLEAN periodic = pTimer->PeriodicType;                       \
+                                                                                \
+ 		_func(NULL, (PVOID)pTimer->cookie, NULL, pTimer);              \
