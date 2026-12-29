@@ -42,7 +42,7 @@ the FE lifetime with registration of the external AC2100 PPE driver.
 +obj-$(CONFIG_AC2100_SDK_HNAT) += ac2100_hnat.o
 --- /dev/null
 +++ b/drivers/net/ethernet/mediatek/ac2100_hnat.c
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,165 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <linux/device.h>
 +#include <linux/dma-mapping.h>
@@ -128,12 +128,12 @@ the FE lifetime with registration of the external AC2100 PPE driver.
 +
 +	rtnl_lock();
 +	mutex_lock(&hnat_lock);
-+	if (hnat_owner)
++	if (READ_ONCE(hnat_owner))
 +		ret = -EBUSY;
 +	else if (fe_base)
 +		ret = hnat_start(ops, fe_base, fe_dma_dev);
 +	if (!ret)
-+		hnat_owner = ops;
++		WRITE_ONCE(hnat_owner, ops);
 +	mutex_unlock(&hnat_lock);
 +	rtnl_unlock();
 +	return ret;
@@ -144,9 +144,9 @@ the FE lifetime with registration of the external AC2100 PPE driver.
 +{
 +	rtnl_lock();
 +	mutex_lock(&hnat_lock);
-+	if (hnat_owner == ops) {
++	if (READ_ONCE(hnat_owner) == ops) {
 +		hnat_stop();
-+		hnat_owner = NULL;
++		WRITE_ONCE(hnat_owner, NULL);
 +	}
 +	mutex_unlock(&hnat_lock);
 +	rtnl_unlock();
@@ -164,8 +164,8 @@ the FE lifetime with registration of the external AC2100 PPE driver.
 +	mutex_lock(&hnat_lock);
 +	if (fe_base)
 +		ret = -EBUSY;
-+	else if (hnat_owner)
-+		ret = hnat_start(hnat_owner, base, dma_dev);
++	else if (READ_ONCE(hnat_owner))
++		ret = hnat_start(READ_ONCE(hnat_owner), base, dma_dev);
 +	if (!ret) {
 +		fe_base = base;
 +		fe_dma_dev = dma_dev;
@@ -189,6 +189,12 @@ the FE lifetime with registration of the external AC2100 PPE driver.
 +	return smp_load_acquire(&hnat_active) != NULL;
 +}
 +EXPORT_SYMBOL_GPL(ac2100_hnat_active);
++
++bool ac2100_hnat_registered(void)
++{
++	return READ_ONCE(hnat_owner) != NULL;
++}
++EXPORT_SYMBOL_GPL(ac2100_hnat_registered);
 +
 +bool ac2100_hnat_eth_rx(struct sk_buff *skb, u32 rxd4)
 +{

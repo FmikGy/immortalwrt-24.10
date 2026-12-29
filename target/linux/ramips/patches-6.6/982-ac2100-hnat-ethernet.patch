@@ -228,14 +228,17 @@ this device and only when CONFIG_AC2100_SDK_HNAT is selected.
  }
  
  static int mtk_probe(struct platform_device *pdev)
-@@ -5098,7 +5185,20 @@
+@@ -5098,7 +5185,23 @@
  		return -ENOMEM;
  
  	eth->soc = of_device_get_match_data(&pdev->dev);
 +	if (mtk_ac2100_hnat_enabled(&pdev->dev)) {
 +		struct mtk_soc_data *soc;
  
-+		/* 仅此 FE 由 SDK 管理 PPE，跳过原生流表和 TC 硬件卸载。 */
++		/*
++		 * 仅此 FE 由 SDK 管理 PPE。运行时关闭 HNAT 也不会回退到
++		 * 原生流表或 TC 硬件卸载，因此这里在 probe 阶段禁用它们。
++		 */
 +		soc = devm_kmemdup(&pdev->dev, eth->soc, sizeof(*soc), GFP_KERNEL);
 +		if (!soc)
 +			return -ENOMEM;

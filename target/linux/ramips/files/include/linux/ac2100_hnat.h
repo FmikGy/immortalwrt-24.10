@@ -29,6 +29,7 @@ int ac2100_hnat_fe_start(void __iomem *base, struct device *dma_dev);
 void ac2100_hnat_fe_stop(void);
 bool ac2100_hnat_eth_rx(struct sk_buff *skb, u32 rxd4);
 bool ac2100_hnat_active(void);
+bool ac2100_hnat_registered(void);
 
 /* SDK 回送帧复用已清空的描述符，排队规则可以独立使用 skb->cb。 */
 #define AC2100_HNAT_TO_PPE	0x78681415U
@@ -58,6 +59,11 @@ static inline bool ac2100_hnat_eth_rx(struct sk_buff *skb, u32 rxd4)
 }
 
 static inline bool ac2100_hnat_active(void)
+{
+	return false;
+}
+
+static inline bool ac2100_hnat_registered(void)
 {
 	return false;
 }

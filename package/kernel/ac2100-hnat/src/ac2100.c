@@ -28,7 +28,9 @@ static struct wifi_port ports[MAX_IF_NUM];
 /* 路由转发会改写源地址，保留进入 PPE 时的终端地址。 */
 static u8 ingress_source[AC2100_HNAT_ENTRIES][ETH_ALEN] __aligned(2);
 static unsigned int next_port;
-static struct nf_hook_ops wired[4];
+/* 本板为 3 个 DSA LAN 口加 WAN；留出余量，满槽只告警而不否决接口注册。 */
+#define AC2100_EGRESS_SLOTS 8
+static struct nf_hook_ops wired[AC2100_EGRESS_SLOTS];
 struct ac2100_counters ac2100_stats;
 DEFINE_SPINLOCK(ac2100_foe_lock);
 u32 ac2100_generation;
@@ -278,7 +280,12 @@ static bool receive_ethernet(struct sk_buff *skb, u32 rxd4)
 		ether_addr_copy(ingress_source[skb_hnat_entry(skb)], eth->h_source);
 		spin_unlock_bh(&ac2100_foe_lock);
 	}
-	if (ac2100_deliver_wifi(skb))
+	/*
+	 * LAN 报文仍带 MTK DSA 标签，必须交给正常 DSA RX 路径剥离。
+	 * 只有 WAN 直连和 QDMA 回送报文可以在这里直接交给 Wi-Fi。
+	 */
+	if ((src == NR_GMAC2_PORT || src == NR_QDMA_PORT) &&
+	    ac2100_deliver_wifi(skb))
 		return true;
 	if (src == NR_QDMA_PORT)
 		return receive_external(skb);
@@ -324,19 +331,48 @@ static void unregister_egress(struct net_device *dev)
 	}
 }
 
+/* 调用方持有 RTNL；模块移除时用它统一撤销所有 per-device hook。 */
+static void unregister_all_egress(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(wired); i++) {
+		if (!wired[i].dev)
+			continue;
+		nf_unregister_net_hook(&init_net, &wired[i]);
+		wired[i].dev = NULL;
+	}
+}
+
+static void cleanup_egress(void)
+{
+	rtnl_lock();
+	unregister_all_egress();
+	rtnl_unlock();
+}
+
 static int device_event(struct notifier_block *nb, unsigned long event, void *info)
 {
 	struct net_device *dev = netdev_notifier_info_to_dev(info);
+	int err;
 
 	if (!net_eq(dev_net(dev), &init_net))
 		return NOTIFY_DONE;
 	switch (event) {
 	case NETDEV_REGISTER:
-		return notifier_from_errno(register_egress(dev));
+		err = register_egress(dev);
+		if (err)
+			pr_warn_ratelimited("ac2100-hnat: cannot watch %s: %d\n",
+					    dev->name, err);
+		return NOTIFY_DONE;
 	case NETDEV_CHANGENAME:
 		unregister_egress(dev);
 		ac2100_flush();
-		return notifier_from_errno(register_egress(dev));
+		err = register_egress(dev);
+		if (err)
+			pr_warn_ratelimited("ac2100-hnat: cannot watch %s: %d\n",
+					    dev->name, err);
+		return NOTIFY_DONE;
 	case NETDEV_CHANGE:
 		if (ac2100_is_apcli(get_index_from_dev(dev)) ||
 		    dsa_slave_dev_check(dev) || !strcmp(dev->name, hnat_priv->wan))
@@ -358,20 +394,23 @@ static int device_event(struct notifier_block *nb, unsigned long event, void *in
 static struct notifier_block devices = { .notifier_call = device_event };
 
 /* 模块可能在接口创建后才加载（例如默认关闭无线、稍后启用 HNAT）。 */
-static void register_existing_egress(void)
+static int register_existing_egress(void)
 {
 	struct net_device *dev;
-	int err;
+	int err = 0;
 
 	rtnl_lock();
 	for_each_netdev(&init_net, dev) {
 		if (!dsa_slave_dev_check(dev) && strcmp(dev->name, hnat_priv->wan))
 			continue;
 		err = register_egress(dev);
-		if (err)
-			pr_warn("ac2100-hnat: cannot watch %s: %d\n", dev->name, err);
+		if (err) {
+			pr_err("ac2100-hnat: cannot watch %s: %d\n", dev->name, err);
+			break;
+		}
 	}
 	rtnl_unlock();
+	return err;
 }
 
 static int neighbor_event(struct notifier_block *nb, unsigned long event, void *info)
@@ -470,7 +509,7 @@ static int ac2100_set_enabled(bool enabled)
 	} else {
 		ac2100_hnat_unregister(&operations);
 	}
-	ac2100_enabled = enabled;
+	WRITE_ONCE(ac2100_enabled, enabled);
 	return 0;
 }
 
@@ -490,7 +529,7 @@ static int ac2100_enable_set(const char *val, const struct kernel_param *kp)
 
 static int ac2100_enable_get(char *buf, const struct kernel_param *kp)
 {
-	return snprintf(buf, PAGE_SIZE, "%d\n", ac2100_enabled);
+	return snprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(ac2100_enabled));
 }
 
 static const struct kernel_param_ops ac2100_enable_ops = {
@@ -504,9 +543,11 @@ MODULE_PARM_DESC(enable, "Activate the AC2100 HNAT frame engine");
 static int status_show(struct seq_file *s, void *unused)
 {
 	unsigned int i, bound = 0;
-	bool active;
+	bool active, requested = READ_ONCE(ac2100_enabled);
+	bool registered;
 
 	rcu_read_lock();
+	registered = ac2100_hnat_registered();
 	active = ac2100_hnat_active();
 	if (active)
 		for (i = 0; i < hnat_priv->foe_etry_num; i++)
@@ -520,7 +561,9 @@ static int status_show(struct seq_file *s, void *unused)
 				   ac2100_is_apcli(i) ? "apcli" : "ap");
 	}
 	rcu_read_unlock();
-	seq_printf(s, "active %u\nentries %u\nbound %u\n", active, hnat_priv->foe_etry_num, bound);
+	seq_printf(s, "requested %u\nregistered %u\npending %u\nactive %u\nentries %u\nbound %u\n",
+		   requested, registered, requested && !active,
+		   active, hnat_priv->foe_etry_num, bound);
 #define COUNTER(n) seq_printf(s, #n " %lld\n", atomic64_read(&ac2100_stats.n))
 	COUNTER(ext_rx);
 	COUNTER(ext_return);
@@ -584,13 +627,15 @@ static int ac2100_probe(struct platform_device *pdev)
 	err = register_netdevice_notifier(&devices);
 	if (err)
 		goto remove_flows;
-	register_existing_egress();
 	err = register_netevent_notifier(&neighbors);
 	if (err)
 		goto remove_devices;
 	err = register_switchdev_notifier(&fdb_events);
 	if (err)
 		goto remove_neighbors;
+	err = register_existing_egress();
+	if (err)
+		goto remove_fdb;
 	h->root = debugfs_create_dir("ac2100_hnat", NULL);
 	debugfs_create_file("status", 0400, h->root, h, &status_fops);
 	mutex_lock(&ac2100_enable_lock);
@@ -598,10 +643,13 @@ static int ac2100_probe(struct platform_device *pdev)
 	mutex_unlock(&ac2100_enable_lock);
 	return 0;
 
+remove_fdb:
+	unregister_switchdev_notifier(&fdb_events);
 remove_neighbors:
 	unregister_netevent_notifier(&neighbors);
 remove_devices:
 	unregister_netdevice_notifier(&devices);
+	cleanup_egress();
 remove_flows:
 	ac2100_flow_exit();
 wait_flows:
@@ -611,8 +659,6 @@ wait_flows:
 
 static int ac2100_remove(struct platform_device *pdev)
 {
-	unsigned int i;
-
 	mutex_lock(&ac2100_enable_lock);
 	ac2100_ready = false;
 	ac2100_set_enabled(false);
@@ -621,12 +667,7 @@ static int ac2100_remove(struct platform_device *pdev)
 	unregister_switchdev_notifier(&fdb_events);
 	unregister_netevent_notifier(&neighbors);
 	unregister_netdevice_notifier(&devices);
-	for (i = 0; i < ARRAY_SIZE(wired); i++) {
-		if (!wired[i].dev)
-			continue;
-		nf_unregister_net_hook(&init_net, &wired[i]);
-		wired[i].dev = NULL;
-	}
+	cleanup_egress();
 	ac2100_flow_exit();
 	synchronize_net();
 	return 0;

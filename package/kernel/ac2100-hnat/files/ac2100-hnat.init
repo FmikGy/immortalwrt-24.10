@@ -4,7 +4,8 @@
 START=55
 STOP=15
 
-control=/sys/module/mtkhnat/parameters/enable
+control=${AC2100_HNAT_CONTROL:-/sys/module/mtkhnat/parameters/enable}
+lockfile=${AC2100_HNAT_LOCK:-/var/run/ac2100-hnat.lock}
 
 is_enabled() {
 	[ "$(uci -q get ac2100_hnat.main.enabled)" = 1 ]
@@ -15,31 +16,85 @@ firewall_offload_enabled() {
 		[ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = 1 ]
 }
 
-start() {
-	is_enabled || {
-		[ ! -e "$control" ] || echo 0 > "$control"
+firewall_offload_active() {
+	command -v nft >/dev/null 2>&1 || return 1
+	nft list flowtables 2>/dev/null | grep -q 'flowtable'
+}
+
+warn_native_offload_disabled() {
+	[ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = 1 ] || return 0
+	logger -t ac2100-hnat "native MT7621 hardware offload is disabled in this image; use ac2100_hnat or disable flow_offloading_hw"
+}
+
+disable_engine() {
+	if [ ! -e "$control" ] || [ "$(cat "$control" 2>/dev/null)" = 0 ]; then
 		return 0
-	}
-	if firewall_offload_enabled; then
-		logger -t ac2100-hnat "refusing to start while firewall4 flow offloading is enabled"
-		[ ! -e "$control" ] || echo 0 > "$control"
-		return 0
+	fi
+	if ! echo 0 > "$control"; then
+		logger -t ac2100-hnat "failed to disable mtkhnat"
+		return 1
+	fi
+}
+
+cmd_start() {
+	if ! is_enabled; then
+		warn_native_offload_disabled
+		disable_engine
+		return $?
+	fi
+	if firewall_offload_enabled || firewall_offload_active; then
+		logger -t ac2100-hnat "refusing to enable mtkhnat while a netfilter flowtable is active"
+		disable_engine
+		return $?
 	fi
 	modprobe mtkhnat || {
 		logger -t ac2100-hnat "failed to load mtkhnat"
 		return 1
 	}
 	if ! echo 1 > "$control"; then
-		logger -t ac2100-hnat "failed to activate mtkhnat"
+		logger -t ac2100-hnat "failed to enable mtkhnat"
 		return 1
 	fi
 }
 
+cmd_stop() {
+	disable_engine
+}
+
+# Called before fw4 applies a new ruleset. Deliberately never enables HNAT:
+# the desired state remains controlled by ac2100_hnat.main.enabled.
+cmd_reconcile() {
+	firewall_offload_enabled || return 0
+	if [ -e "$control" ] && [ "$(cat "$control" 2>/dev/null)" = 1 ]; then
+		logger -t ac2100-hnat "disabling mtkhnat before a firewall ruleset with flow offloading"
+	fi
+	disable_engine
+}
+
+cmd_reload() {
+	cmd_stop || return 1
+	cmd_start
+}
+
+with_lock() {
+	(
+		flock -x 9 || exit 1
+		"$@"
+	) 9>"$lockfile"
+}
+
+start() {
+	with_lock cmd_start
+}
+
 stop() {
-	[ ! -e "$control" ] || echo 0 > "$control"
+	with_lock cmd_stop
 }
 
 reload() {
-	stop
-	start
+	with_lock cmd_reload
+}
+
+reconcile() {
+	with_lock cmd_reconcile
 }

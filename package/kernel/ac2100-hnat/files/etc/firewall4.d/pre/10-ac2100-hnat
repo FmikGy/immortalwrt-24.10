@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+# The firewall4 hook runs before a new ruleset is applied. The HNAT service
+# only disables a conflicting engine here and never enables it as a side effect.
+[ -x /etc/init.d/ac2100-hnat ] || exit 0
+exec /etc/init.d/ac2100-hnat reconcile

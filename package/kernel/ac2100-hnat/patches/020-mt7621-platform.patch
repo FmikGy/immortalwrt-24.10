@@ -104,25 +104,37 @@ shutdown sequence. The FE owner supplies the mapping and the lifetime.
 -	}
 +	readl(hnat_priv->ppe_base[ppe_id] + PPE_TB_BASE);
 +	hnat_priv->foe_table_cpu[ppe_id] = NULL;
-@@ -566 +555,30 @@
+@@ -566 +555,42 @@
 +#ifdef CONFIG_AC2100_SDK_HNAT
 +int ac2100_sdk_start(void __iomem *base, void *table, dma_addr_t dma)
 +{
 +	struct mtk_hnat *h = hnat_priv;
 +	size_t size = h->foe_etry_num * sizeof(struct foe_entry);
++	int err;
 +
 +	BUILD_BUG_ON(sizeof(struct foe_entry) != AC2100_HNAT_ENTRY_SIZE);
 +	h->fe_base = base;
 +	h->ppe_base[0] = base + 0xe00;
-+	if (ppe_busy_wait(0))
++	if (ppe_busy_wait(0)) {
++		h->fe_base = NULL;
++		h->ppe_base[0] = NULL;
 +		return -EBUSY;
++	}
 +	h->foe_table_cpu[0] = table;
 +	h->foe_table_dev[0] = dma;
 +	memset(table, 0, size);
 +	exclude_boundary_entry(h->foe_table_cpu[0]);
 +	dma_wmb();
 +	writel(h->foe_table_dev[0], h->ppe_base[0] + PPE_TB_BASE);
-+	return hnat_hw_init(0);
++	err = hnat_hw_init(0);
++	if (err) {
++		hnat_stop(0);
++		h->foe_table_cpu[0] = NULL;
++		h->foe_table_dev[0] = 0;
++		h->fe_base = NULL;
++		h->ppe_base[0] = NULL;
++	}
++	return err;
 +}
 +
 +void ac2100_sdk_stop(void)
@@ -135,6 +147,6 @@ shutdown sequence. The FE owner supplies the mapping and the lifetime.
 +#else
 +
  static void hnat_release_netdev(void)
-@@ -961 +979,2 @@
+@@ -961 +991,2 @@
 +#endif
  MODULE_LICENSE("GPL v2");

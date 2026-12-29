@@ -1,0 +1,57 @@
+From: FmikGy <105961759+FmikGy@users.noreply.github.com>
+Subject: [PATCH] firewall4: run pre-apply hooks before changing the ruleset
+
+Run executable hooks from /etc/firewall4.d/pre before fw4 applies a new
+ruleset. Hooks receive "start" or "reload". A failed hook aborts the
+operation before state is deleted or nft is invoked.
+
+This is used by the AC2100 HNAT service to stop its offload engine before
+a firewall ruleset containing flowtables is applied.
+
+---
+--- a/root/sbin/fw4
++++ b/root/sbin/fw4
+@@ -16,22 +16,39 @@
+ 	exit 1
+ }
+ 
++run_pre_hooks() {
++	local hook
++
++	for hook in /etc/firewall4.d/pre/*; do
++		[ -f "$hook" ] && [ -x "$hook" ] || continue
++		"$hook" "$1" || die "Pre-apply hook '$hook' failed."
++	done
++}
++
+ start() {
++	local action=${1:-start}
++
+ 	{
+ 		flock -x 1000
+ 
+-		case "$1" in
++		case "$action" in
+ 			start)
+ 				[ -f $STATE ] && die "The fw4 firewall appears to be already loaded."
+ 			;;
+ 			reload)
+ 				[ ! -f $STATE ] && die "The fw4 firewall does not appear to be loaded."
+-
+-				# Delete state to force reloading ubus state
+-				rm -f $STATE
+ 			;;
+ 		esac
+ 
++		# Hooks may need to stop another offload engine before this
++		# ruleset is applied. Failure leaves the current ruleset intact.
++		run_pre_hooks "$action"
++
++		if [ "$action" = reload ]; then
++			# Delete state to force reloading ubus state
++			rm -f $STATE
++		fi
++
+ 		ACTION=start \
+ 			utpl -S $MAIN | nft $VERBOSE -f $STDIN
+ 
