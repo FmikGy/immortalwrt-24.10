@@ -357,6 +357,23 @@ static int device_event(struct notifier_block *nb, unsigned long event, void *in
 
 static struct notifier_block devices = { .notifier_call = device_event };
 
+/* 模块可能在接口创建后才加载（例如默认关闭无线、稍后启用 HNAT）。 */
+static void register_existing_egress(void)
+{
+	struct net_device *dev;
+	int err;
+
+	rtnl_lock();
+	for_each_netdev(&init_net, dev) {
+		if (!dsa_slave_dev_check(dev) && strcmp(dev->name, hnat_priv->wan))
+			continue;
+		err = register_egress(dev);
+		if (err)
+			pr_warn("ac2100-hnat: cannot watch %s: %d\n", dev->name, err);
+	}
+	rtnl_unlock();
+}
+
 static int neighbor_event(struct notifier_block *nb, unsigned long event, void *info)
 {
 	struct neighbour *n = info;
@@ -567,6 +584,7 @@ static int ac2100_probe(struct platform_device *pdev)
 	err = register_netdevice_notifier(&devices);
 	if (err)
 		goto remove_flows;
+	register_existing_egress();
 	err = register_netevent_notifier(&neighbors);
 	if (err)
 		goto remove_devices;
