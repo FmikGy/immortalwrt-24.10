@@ -45,6 +45,7 @@ fail() {
 
 reset_case() {
 	rm -rf "$control"
+	rm -f "$tmp/status"
 	: > "$log"
 	hnat=0
 	flow=0
@@ -57,7 +58,7 @@ run_init() {
 	PATH="$stub:$PATH" TEST_LOG="$log" TEST_CONTROL="$control" \
 	TEST_HNAT_ENABLED="$hnat" TEST_FLOW="$flow" TEST_FLOW_HW="$flow_hw" \
 	TEST_NFT_ACTIVE="$nft_active" AC2100_HNAT_CONTROL="$control" \
-	AC2100_HNAT_LOCK="$tmp/lock" \
+	AC2100_HNAT_LOCK="$tmp/lock" AC2100_HNAT_STATUS="$tmp/status" \
 	sh -c '. "$1"; shift; "$@"' sh "$init" "$action"
 }
 
@@ -73,9 +74,11 @@ if grep -q '^modprobe ' "$log"; then fail "disabled start loaded module"; fi
 
 reset_case
 hnat=1
+printf 'active 0\n' > "$tmp/status"
 run_init start || fail "enabled start failed"
 assert_control 1
 grep -q '^modprobe mtkhnat$' "$log" || fail "enabled start did not load module"
+grep -q 'waiting for an Ethernet interface' "$log" || fail "pending start was not logged"
 
 reset_case
 hnat=1 flow=1
@@ -140,6 +143,7 @@ if [ $# -ge 2 ]; then
 	TEST_CONTROL="$control" TEST_HNAT_ENABLED="$hnat" TEST_FLOW="$flow" \
 	TEST_FLOW_HW="$flow_hw" TEST_NFT_ACTIVE="$nft_active" \
 	AC2100_HNAT_CONTROL="$control" AC2100_HNAT_LOCK="$tmp/lock" \
+	AC2100_HNAT_STATUS="$tmp/status" \
 		sh "$root/etc/rc.common" "$init" reconcile || fail "rc.common reconcile failed"
 	assert_control 0
 	grep -q 'before a firewall ruleset' "$log" || fail "reconcile dispatch did not run"

@@ -10,6 +10,7 @@ fi
 
 control=${AC2100_HNAT_CONTROL:-/sys/module/mtkhnat/parameters/enable}
 lockfile=${AC2100_HNAT_LOCK:-/var/run/ac2100-hnat.lock}
+status_file=${AC2100_HNAT_STATUS:-/sys/kernel/debug/ac2100_hnat/status}
 
 is_enabled() {
 	[ "$(uci -q get ac2100_hnat.main.enabled)" = 1 ]
@@ -58,6 +59,9 @@ cmd_start() {
 	if ! echo 1 > "$control"; then
 		logger -t ac2100-hnat "failed to enable mtkhnat"
 		return 1
+	fi
+	if [ -r "$status_file" ] && grep -q '^active 0$' "$status_file"; then
+		logger -t ac2100-hnat "mtkhnat enabled; waiting for an Ethernet interface to start"
 	fi
 }
 
