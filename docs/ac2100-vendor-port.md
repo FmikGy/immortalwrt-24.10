@@ -88,3 +88,27 @@ Padavanonly 仓库中的 MT7603E/MT7615D 源文件带有 MediaTek/Ralink 的专�
 `qemu-mipsel`、`fdtget`、`node`、binutils 和 kmod 才能完整运行。构建验证与实际
 无线/转发/性能验收是不同阶段；没有目标设备上的校准、接入、重启、升级、压力和
 回退记录时，不应把本分支称为已实机验证。
+
+## 本地验证记录
+
+2026-12-29 在 OrbStack Ubuntu 上完成了以下构建验证：
+
+- `configs/ac2100-stock.config` 构建出原版镜像；清单含 `kmod-mt7603`、
+  `kmod-mt7615e`、`wpad-openssl` 和 `luci`，不含任何 `ac2100-*` 包。内核中
+  `CONFIG_AC2100_WEXT` 和 `CONFIG_AC2100_SDK_HNAT` 均为未设置，1100 MHz 超频
+  代码仍在生成的 `clk-mt7621.c` 中。
+- `configs/ac2100-vendor.config` 构建出厂商版镜像；清单包含两个厂商无线模块、
+  `kmod-ac2100-hnat`、`ac2100-wifi`、`ac2100-bndstrg` 和 LuCI，不含
+  `kmod-mt76*`、`wpad*`、`hostapd` 或 `wpa-supplicant`。
+- `package/network/config/ac2100-wifi/tests/image.sh` 在厂商镜像上通过，包含
+  sysupgrade 解包、DTB/HNAT 节点、模块 ABI/符号依赖、默认配置、升级场景、
+  profile/reload 参数与 HNAT QEMU 单元测试。
+- `tests/menu.js` 和 `tests/profile.js`、`tests/reload.js` 在目标架构 ucode
+  运行时下通过（profile 和 reload 为直接调用）。
+- 本次厂商版 sysupgrade 镜像的 SHA-256 为
+  `df8259cb1c8f59a2d5b2501380e4e3efefad7ae15bd9e04bcc1a9fb2cbb0f7b8`；
+  该值只对应上述本地构建，重新构建会变化。
+
+尚未完成的部分：没有连接真实的小米 AC2100，因此尚未验证射频校准与发射、
+AP/STA 实际关联、LuCI 浏览器交互、HNAT 在真实 PPE 上的激活/去激活与吞吐、
+连续启停内存行为、实机超频稳定性和 sysupgrade 回退。红米 AC2100 也未实机测试。
