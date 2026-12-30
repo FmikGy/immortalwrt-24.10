@@ -6,7 +6,8 @@ root=$1
 dest=$2
 tests=$(dirname "$0")
 ucode=(qemu-mipsel -L "$root" "$root/usr/bin/ucode" -L "$root/usr/lib/ucode/*.so")
-for scenario in missing2g missing5g independent disabled mismatch protected legacy; do
+for scenario in missing2g missing5g independent disabled mismatch protected legacy \
+	true yes on false no off absent disabled_ap invalid_dwell invalid_cooldown invalid_rssi reversed; do
 	dir="$dest/$scenario"
 	mkdir "$dir"
 	cp "$dest/config/wireless" "$dir/wireless"

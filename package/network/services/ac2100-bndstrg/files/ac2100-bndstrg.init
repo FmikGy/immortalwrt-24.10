@@ -5,7 +5,7 @@ export USE_PROCD=1
 export STOP=15
 
 start_service() {
-	local enabled2 enabled5 near far dwell cooldown
+	local enabled2 enabled5 near far dwell cooldown error
 	[ -f /var/run/ac2100/ra0 ] && [ -f /var/run/ac2100/rai0 ] || return 0
 	config_load wireless
 	config_get_bool enabled2 ac2100_2g bandsteering 0
@@ -15,6 +15,12 @@ start_service() {
 	config_get far ac2100_5g steer_rssi -74
 	config_get dwell ac2100_2g steer_dwell 8
 	config_get cooldown ac2100_2g steer_cooldown 90
+	# Publish an empty instance list on invalid settings. This also removes a
+	# previous instance on reload without tearing down either access point.
+	if ! error="$(/usr/sbin/ac2100-bndstrg --check "$near" "$far" "$dwell" "$cooldown" 2>&1)"; then
+		logger -t ac2100-bndstrg "steering disabled: $error"
+		return 0
+	fi
 	procd_open_instance
 	procd_set_param command /usr/sbin/ac2100-bndstrg "$near" "$far" "$dwell" "$cooldown"
 	procd_set_param stderr 1

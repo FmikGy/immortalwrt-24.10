@@ -13,6 +13,44 @@ let other = 'ac2100_' + kept, main = 'ac2100_ap' + kept;
 let channel = kept == '2g' ? '11' : '44';
 let password = 'Saved-password-2100';
 
+// 两个完整主网络的布尔值迁移与手工输入越界场景。
+let overrides = {
+	'true': { bandsteering: 'true' }, yes: { bandsteering: 'yes' }, on: { bandsteering: 'on' },
+	'false': { bandsteering: 'false' }, no: { bandsteering: 'no' }, off: { bandsteering: 'off' },
+	absent: {}, disabled_ap: {}, invalid_dwell: { steer_dwell: '1' },
+	invalid_cooldown: { steer_cooldown: '3601' }, invalid_rssi: { steer_rssi: '-10' },
+	reversed: { steer_rssi: '-80' }
+};
+if (exists(overrides, scenario)) {
+	let values = overrides[scenario];
+	let expected = index(['true', 'yes', 'on', 'absent'], scenario) >= 0 ? '1' : '0';
+	if (ARGV[2] == 'prepare') {
+		for (let id in [device, other]) {
+			assert(c.set('wireless', id, 'disabled', 'false'));
+			assert(c.set('wireless', id, 'bandsteering', expected == '1' ? 'true' : '1'));
+		}
+		for (let k, v in values)
+			assert(c.set('wireless', other, k, v));
+		if (scenario == 'absent')
+			assert(c.delete('wireless', other, 'bandsteering'));
+		if (scenario == 'disabled_ap')
+			assert(c.set('wireless', name, 'disabled', 'true'));
+		assert(c.set('wireless', device, 'irq_affinity', expected == '1' ? 'yes' : 'off'));
+		assert(c.commit('wireless'));
+	}
+	else {
+		for (let id in [device, other]) {
+			assert(c.get('wireless', id, 'disabled') === '0', scenario);
+			assert(c.get('wireless', id, 'bandsteering') === expected, scenario);
+		}
+		assert(c.get('wireless', device, 'irq_affinity') === expected, scenario);
+		for (let k, v in values)
+			if (k != 'bandsteering')
+				assert(c.get('wireless', other, k) === v, scenario);
+	}
+	exit(0);
+}
+
 if (scenario == 'legacy') {
 	if (ARGV[2] == 'prepare') {
 		for (let section in [name, device, main, other])

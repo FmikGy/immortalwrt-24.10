@@ -1,82 +1,99 @@
 From: FmikGy <105961759+FmikGy@users.noreply.github.com>
-Subject: [PATCH] firewall4: run pre-apply hooks and restart atomically
+Subject: [PATCH] firewall4: stage rules and state across start, reload and restart
 
-Invoke pre-apply hooks once under the fw4 lock, before changing live
-state. Restart keeps the start hook ABI and uses a fresh state file.
-Check and apply the same nft batch, replacing the table in one transaction
-so a failed hook or rejected batch cannot leave the router without fw4.
+Render a fresh state under the fw4 lock. Check and apply the same nft
+batch before publishing the cache or running script includes. Preserve
+sets on reload and replace the table atomically on restart. Give pre
+hooks the candidate batch and run post hooks after script includes.
 
 ---
 --- a/root/sbin/fw4
 +++ b/root/sbin/fw4
-@@ -16,21 +16,56 @@
- 	exit 1
+@@ -17,27 +17,50 @@
  }
 
-+run_pre_hooks() {
+-start() {
+-	{
+-		flock -x 1000
+-
+-		case "$1" in
+-			start)
+-				[ -f $STATE ] && die "The fw4 firewall appears to be already loaded."
+-			;;
+-			reload)
+-				[ ! -f $STATE ] && die "The fw4 firewall does not appear to be loaded."
+-
+-				# Delete state to force reloading ubus state
+-				rm -f $STATE
+-			;;
+-		esac
+-
+-		ACTION=start \
+-			utpl -S $MAIN | nft $VERBOSE -f $STDIN
+-
+-		ACTION=includes \
+-			utpl -S $MAIN
+-	} 1000>$LOCK
+-}
++run_hooks() {
 +	local hook
 +
-+	for hook in /etc/firewall4.d/pre/*; do
++	for hook in /etc/firewall4.d/"$1"/*; do
 +		[ -f "$hook" ] && [ -x "$hook" ] || continue
-+		"$hook" "$1" || die "Pre-apply hook '$hook' failed."
++		FW4_RULESET="$3" "$hook" "$2" || die "Firewall $1 hook '$hook' failed."
 +	done
 +}
 +
-+restart() (
++apply_ruleset() (
 +	flock -x 1000 || die "Unable to lock the firewall."
++	render=start
++	hook_action=start
++	case "$1" in
++		start)
++			[ -f "$STATE" ] && die "The fw4 firewall appears to be already loaded."
++		;;
++		reload)
++			[ -f "$STATE" ] || die "The fw4 firewall does not appear to be loaded."
++			hook_action=reload
++		;;
++		restart)
++			render=restart
++		;;
++	esac
++
 +	dir=$(mktemp -d "$STATE.XXXXXX") || die "Unable to stage the firewall ruleset."
 +	trap 'rm -f "$dir/rules" "$dir/state"; rmdir "$dir"' EXIT
 +	trap 'exit 1' HUP INT TERM
 +
-+	# Keep the current state available until the new rules have committed.
-+	ACTION=restart FW4_RESTART_STATE="$dir/state" utpl -S "$MAIN" > "$dir/rules" &&
++	# Read fresh ubus data without removing the live cache. Only restart
++	# replaces the table, so reload retains dynamically populated sets.
++	ACTION="$render" FW4_STATE="$dir/state" utpl -S "$MAIN" > "$dir/rules" &&
 +		[ -s "$dir/rules" ] && [ -s "$dir/state" ] ||
 +		die "Unable to render the firewall ruleset."
-+	nft $VERBOSE -c -f "$dir/rules" || die "The rendered ruleset contains errors, not doing firewall restart."
++	nft $VERBOSE -c -f "$dir/rules" || die "The rendered ruleset contains errors, not doing firewall $1."
 +
-+	run_pre_hooks start
-+	nft $VERBOSE -f "$dir/rules" || die "Unable to replace the firewall ruleset."
++	run_hooks pre "$hook_action" "$dir/rules"
++	nft $VERBOSE -f "$dir/rules" || die "Unable to apply the firewall ruleset."
 +	mv -f "$dir/state" "$STATE" || die "Unable to publish the new firewall state."
-+	ACTION=includes utpl -S "$MAIN"
++
++	rc=0
++	ACTION=includes utpl -S "$MAIN" || rc=$?
++	run_hooks post "$hook_action" ""
++	exit "$rc"
 +) 1000>"$LOCK"
-+
- start() {
-+	local action=${1:-start}
-+
- 	{
--		flock -x 1000
--
--		case "$1" in
-+		flock -x 1000 || die "Unable to lock the firewall."
-+
-+		case "$action" in
- 			start)
- 				[ -f $STATE ] && die "The fw4 firewall appears to be already loaded."
- 			;;
- 			reload)
- 				[ ! -f $STATE ] && die "The fw4 firewall does not appear to be loaded."
--
--				# Delete state to force reloading ubus state
--				rm -f $STATE
- 			;;
- 		esac
-+
-+		# Hooks may need to stop another offload engine before this
-+		# ruleset is applied. Failure leaves the current ruleset intact.
-+		run_pre_hooks "$action"
-+
-+		if [ "$action" = reload ]; then
-+			# Delete state to force reloading ubus state
-+			rm -f $STATE
-+		fi
 
- 		ACTION=start \
- 			utpl -S $MAIN | nft $VERBOSE -f $STDIN
-@@ -111,3 +146 @@ restart)
+ print() {
+@@ -101,2 +124,2 @@
+-	start|reload)
+-		start "$1"
++	start|reload|restart)
++		apply_ruleset "$1"
+@@ -109,5 +131,0 @@
+-	;;
+-	restart)
 -		QUIET=1 print | nft ${VERBOSE} -c -f $STDIN || die "The rendered ruleset contains errors, not doing firewall restart."
 -		stop || rm -f $STATE
 -		start
-+		restart
 --- a/root/usr/share/firewall4/main.uc
 +++ b/root/usr/share/firewall4/main.uc
 @@ -138,2 +138,3 @@
@@ -102,11 +119,39 @@ so a failed hook or rejected batch cannot leave the router without fw4.
  {% fw4.includes('ruleset-prepend') %}
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
-@@ -5,5 +5,6 @@
+@@ -5,5 +5,5 @@
  const ubus = require("ubus");
 
 -const STATEFILE = "/var/run/fw4.state";
-+const STATEFILE = getenv("ACTION") == "restart"
-+	? getenv("FW4_RESTART_STATE") : "/var/run/fw4.state";
++const STATEFILE = getenv("FW4_STATE") || "/var/run/fw4.state";
 
  const PARSE_LIST   = 0x01;
+@@ -848,16 +848,12 @@
+-			let fd = fs.open(STATEFILE, "w");
+-
+-			if (fd) {
+-				fd.write({
+-					zones: this.state.zones,
+-					ipsets: this.state.ipsets,
+-					networks: this.state.networks,
+-					ubus_rules: this.state.ubus_rules,
+-					includes: this.state.includes
+-				});
+-
+-				fd.close();
+-			}
+-			else {
+-				warn(`Unable to write '${STATEFILE}': ${fs.error()}\n`);
+-			}
++			let fd = fs.open(STATEFILE, "w");
++
++			let data = sprintf("%J", {
++				zones: this.state.zones,
++				ipsets: this.state.ipsets,
++				networks: this.state.networks,
++				ubus_rules: this.state.ubus_rules,
++				includes: this.state.includes
++			});
++
++			if (!fd || fd.write(data) !== length(data) || !fd.close())
++				die(`Unable to write '${STATEFILE}': ${fs.error()}\n`);

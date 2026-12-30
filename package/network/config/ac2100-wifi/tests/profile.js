@@ -78,6 +78,10 @@ for (const [band, channel, htmode, streams] of [
 	run(config, Array(9).fill(main), [], 'one to eight access points');
 	run({...config, bandsteering: true}, [extra, main], [], 'main access point first');
 	const steering = {...config, bandsteering: true};
+	for (const value of ['1', 'yes', 'true', 'on'])
+		run({...config, bandsteering: value}, [main], ['BandSteering=1', 'BndStrgBssIdx=1']);
+	for (const value of ['0', 'no', 'false', 'off'])
+		run({...config, bandsteering: value}, [main], ['BandSteering=0', 'BndStrgBssIdx=0']);
 	const disabled = {config: {...extra.config, disabled: '1'}};
 	run(steering, [client, main, extra], ['SSID1=' + name, 'BndStrgBssIdx=1;0'],
 		null, [disabled, client, main, extra]);

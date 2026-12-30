@@ -124,6 +124,17 @@ assert(rendered && typeof rendered.render === 'function', 'view was not returned
 	const irq = byName.get('5g_irq_affinity');
 	assert.equal(irq.ucisection, 'ac2100_5g');
 	assert.equal(irq.ucioption, 'irq_affinity');
+	const steering = byName.get('bandsteering');
+	for (const [value, expected] of [['true', '1'], ['on', '1'], ['yes', '1'], ['1', '1'],
+		['false', '0'], ['off', '0'], ['no', '0'], ['0', '0']]) {
+		wireless.ac2100_2g.bandsteering = '1';
+		wireless.ac2100_5g.bandsteering = value;
+		wireless.ac2100_5g.irq_affinity = value;
+		wireless.ac2100_5g.disabled = value;
+		assert.equal(steering.load(section.id), expected);
+		assert.equal(irq.load(section.id), expected);
+		assert.equal(byName.get('5g_disabled').load(section.id), expected);
+	}
 	const threshold5 = byName.get('steer_rssi_5g');
 	assert(threshold5, 'missing 5 GHz threshold');
 	assert.equal(threshold5.ucisection, 'ac2100_5g');

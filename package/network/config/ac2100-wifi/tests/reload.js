@@ -46,6 +46,10 @@ for (const band of ['2g', '5g']) {
 	const state = initial.state;
 	const unchanged = { live: true, commands: [], state };
 	assert.deepEqual(update(config, vifs, state), unchanged);
+	for (const value of ['1', 'yes', 'true', 'on'])
+		assert.deepEqual(update({ ...config, bandsteering: value }, vifs, state), unchanged);
+	for (const value of ['0', 'no', 'false', 'off'])
+		assert.equal(update({ ...config, bandsteering: value }, vifs, state).live, false);
 	assert.deepEqual(update({ ...config, steer_rssi: five ? -76 : -59, steer_dwell: 12,
 		steer_cooldown: 120 }, vifs, state), unchanged);
 

@@ -7,6 +7,22 @@ import { cursor } from 'uci';
 let c = cursor(ARGV[0]);
 assert(c.load(ARGV[0] + '/wireless'), 'Cannot load wireless configuration');
 
+function enabled(value) {
+	return index(['1', 'on', 'true', 'yes'], value) >= 0;
+}
+
+function in_range(radio, option, min, max) {
+	let value = radio[option];
+	if (value == null || value === '')
+		return true;
+	if (type(value) == 'string' && match(value, /^-?[0-9]+$/) &&
+	    int(value, 10) >= min && int(value, 10) <= max)
+		return true;
+	warn(sprintf('Disabling steering, %s.%s must be an integer in %d..%d\n',
+	             radio['.name'], option, min, max));
+	return false;
+}
+
 function blank(section, fields) {
 	for (let k, v in section)
 		if (substr(k, 0, 1) != '.' && fields[k] !== v)
@@ -44,13 +60,26 @@ let low = read_band('2g', '6', 'HT20');
 let high = read_band('5g', '36', 'VHT80');
 let shared = ['ssid', 'network', 'encryption', 'key', 'ieee80211w'];
 let defaults = { network: 'lan', ssid: 'AC2100', encryption: 'psk2' };
-let steering =
-	(low.radio.bandsteering == '1' || high.radio.bandsteering == '1') &&
-	low.radio.bandsteering !== '0' && high.radio.bandsteering !== '0';
+// 只允许未设置的频段继承另一频段的开关，显式关闭优先。
+let lo = low.radio.bandsteering, hi = high.radio.bandsteering;
+let steering = (enabled(lo) || enabled(hi)) &&
+	(lo == null || enabled(lo)) && (hi == null || enabled(hi));
+if (steering) {
+	steering = in_range(low.radio, 'steer_rssi', -100, -20) &&
+		in_range(high.radio, 'steer_rssi', -105, -25) &&
+		in_range(low.radio, 'steer_dwell', 2, 300) &&
+		in_range(low.radio, 'steer_cooldown', 20, 3600);
+	if (steering && int(low.radio.steer_rssi || '-58', 10) <= int(high.radio.steer_rssi || '-74', 10)) {
+		warn('Disabling steering, ac2100_2g.steer_rssi must be greater than ac2100_5g.steer_rssi\n');
+		steering = false;
+	}
+}
+if (high.radio.irq_affinity != null)
+	configure(high.device, 'wifi-device', high.radio, { irq_affinity: enabled(high.radio.irq_affinity) ? '1' : '0' });
 
 // 仅在原配置要求双频引导时，向缺失的主网络共享已有的 WPA2 设置。
 for (let b in [low, high]) {
-	if (b.radio.disabled == '1' && !b.fresh || b.ap.disabled == '1')
+	if (enabled(b.radio.disabled) && !b.fresh || enabled(b.ap.disabled))
 		steering = false;
 }
 for (let b in [low, high]) {
@@ -59,7 +88,7 @@ for (let b in [low, high]) {
 	configure(b.device, 'wifi-device', radio, {
 		type: radio.type || 'mtwifi', band: radio.band || b.band, country: radio.country || 'CN',
 		channel: radio.channel || b.channel, htmode: radio.htmode || b.htmode,
-		disabled: b.fresh ? '1' : (radio.disabled || '0')
+		disabled: b.fresh || enabled(radio.disabled) ? '1' : '0'
 	});
 	if (radio.disabled == '1')
 		steering = false;
@@ -93,8 +122,6 @@ for (let field in shared) {
 	if (sprintf('%J', low.ap[field] || empty) != sprintf('%J', high.ap[field] || empty))
 		steering = false;
 }
-if (int(low.radio.steer_rssi || -58) <= int(high.radio.steer_rssi || -74))
-	steering = false;
 
 for (let b in [low, high]) {
 	configure(b.device, 'wifi-device', b.radio, { bandsteering: steering ? '1' : '0' });
@@ -103,7 +130,7 @@ for (let b in [low, high]) {
 	// netifd 按配置顺序分配接口，双频引导要求主网络使用 ra0 或 rai0。
 	let first;
 	c.foreach('wireless', 'wifi-iface', (vif) => {
-		if (!first && vif.device == b.device && vif.mode == 'ap' && vif.disabled != '1')
+		if (!first && vif.device == b.device && vif.mode == 'ap' && !enabled(vif.disabled))
 			first = vif;
 	});
 	if (first['.name'] != b.name) {

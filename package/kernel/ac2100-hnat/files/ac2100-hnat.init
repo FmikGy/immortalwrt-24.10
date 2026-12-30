@@ -86,12 +86,33 @@ cmd_stop() {
 	disable_engine
 }
 
-# Called before fw4 applies a new ruleset. Deliberately never enables HNAT:
-# the desired state remains controlled by ac2100_hnat.main.enabled.
+# nft evaluates the list command in the same batch as the candidate. This
+# resolves globs and nested includes without applying any changes.
+reconcile_flowtables() {
+	if [ -n "${FW4_RULESET:-}" ]; then
+		[ -s "$FW4_RULESET" ] || return 1
+		nft -c "include \"$FW4_RULESET\"
+list flowtables"
+	else
+		nft list flowtables
+	fi
+}
+
+# Called under the fw4 lock before commit and again after script includes.
+# A failed probe must leave HNAT off, even if both UCI flags are disabled.
 cmd_reconcile() {
-	firewall_offload_enabled || return 0
-	if [ -e "$control" ] && [ "$(cat "$control" 2>/dev/null)" = 1 ]; then
+	local tables
+
+	[ -e "$control" ] && [ "$(cat "$control" 2>/dev/null)" != 0 ] || return 0
+	if firewall_offload_enabled; then
 		logger -t ac2100-hnat "disabling mtkhnat before a firewall ruleset with flow offloading"
+	elif ! tables="$(reconcile_flowtables)" ||
+	     { [ -n "${FW4_RULESET:-}" ] && [ -z "$tables" ]; }; then
+		logger -t ac2100-hnat "cannot query nft flowtables, disabling mtkhnat"
+	elif printf '%s\n' "$tables" | grep -Eq '^[[:space:]]*flowtable[[:space:]]'; then
+		logger -t ac2100-hnat "disabling mtkhnat due to a netfilter flowtable"
+	else
+		return 0
 	fi
 	disable_engine
 }

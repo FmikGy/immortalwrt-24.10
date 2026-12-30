@@ -22,8 +22,8 @@ OpenWrt 内核补丁栈。
 - `kmod-ac2100-mt7603e`、`kmod-ac2100-mt7615d`：2.4/5 GHz 厂商无线模块。通过
   NVMEM 只读读取 `factory` 的校准数据；固件和策略表由固定版本源码生成。
 - `kmod-ac2100-hnat` 提供 SDK HNAT 流表引擎、`nftables-json` 和 `flock` 依赖。
-  运行时由独立的 UCI 开关控制是否激活。包内还安装 firewall4 的前置钩子
-  `/etc/firewall4.d/pre/10-ac2100-hnat`。
+  运行时由独立的 UCI 开关控制是否激活。包内安装 firewall4 的前置钩子
+  `/etc/firewall4.d/pre/10-ac2100-hnat` 和后置钩子 `/etc/firewall4.d/post/99-ac2100-hnat`。
 - `ac2100-wifi`：netifd 无线驱动脚本、UCI 配置生成、状态后端和定制 LuCI
   无线页面。补丁以镜像根文件系统覆盖层方式安装，不修改上游 LuCI 源文件。
 - `ac2100-bndstrg`：802.11k/v 双频引导服务，依赖驱动返回的信号和终端状态。
@@ -69,6 +69,15 @@ make -j"$(nproc)"
   netifd 的 setup 请求使用每个频段独立的数字编号。生成驱动配置时按 UCI 中未停用的
   接口顺序匹配编号，STA 也占用编号。首个实际启用的 AP 必须对应本频段的主网络
   `ac2100_ap2g` 或 `ac2100_ap5g`，并且网络、名称和认证参数要与当前配置一致。
+- `bandsteering` 和 `irq_affinity` 接受 `1/true/yes/on` 及 `0/false/no/off`。
+  netifd 将这两个选项按字符串传给无线脚本，以保留布尔别名。升级时将开关规范为
+  `1/0`。双频引导只允许未设置开关的一侧继承另一侧的选择，显式关闭优先。
+- 引导服务在向 procd 注册前先运行 `ac2100-bndstrg --check`。2.4 GHz 的
+  `steer_rssi` 范围为 −100 到 −20 dBm，5 GHz 为 −105 到 −25 dBm，前者必须更大。
+  `steer_dwell` 为 2 到 300 秒，`steer_cooldown` 为 20 到 3600 秒，均配置在
+  2.4 GHz 设备上。运行时参数不合法会记录具体错误并撤下引导实例，保留基础 AP。
+  修正参数并重载无线后可恢复。保留配置升级遇到非法参数时会保留原值，关闭双频引导，
+  需在修正后重新开启。
 - 首次切换客户端隔离时，无线脚本忽略 netifd 回填的 AP 和 STA 运行数据
   `data.ifname` 等，通过 `iwpriv` 更新。接口顺序、网络、网桥、信道或密钥变化
   仍会重载对应频段。在线更新失败时保留原有的驱动重载恢复流程。
@@ -82,17 +91,17 @@ make -j"$(nproc)"
   冲突的有意取舍。默认情况下需要 HNAT 才能使用硬件转发，否则转发走 CPU 软件路径；
   当前 firewall4 默认配置中的 `flow_offloading=1` 在这时只是软件流卸载，
   `flow_offloading_hw=1` 也不会得到已禁用的原生 PPE。
-- firewall4 在取得锁、完成状态检查之后，应用新规则集之前执行
-  `/etc/firewall4.d/pre/` 中可执行的钩子，并传入 `start` 或 `reload`。HNAT 钩子
-  调用 `/etc/init.d/ac2100-hnat reconcile`：如果新配置打开了
-  `firewall.@defaults[0].flow_offloading` 或 `flow_offloading_hw`，会在应用 firewall
-  规则前禁用 HNAT；无法写入 sysfs 时钩子返回失败，firewall4 中止本次应用并保留
-  旧规则集。所有会应用规则集的入口（init、hotplug 的 `fw4 -q reload` 和直接调用
-  `fw4 start/reload/restart`）都会经过这个钩子。
-- `fw4 restart` 在锁内生成临时规则和状态文件，通过 `nft -c` 检查后调用一次
-  `start` 钩子。删除旧表和创建新表在同一 nft 事务中完成。渲染、预检、钩子或
-  nft 提交失败时保留旧表和旧状态文件。提交成功后才替换 `fw4.state` 并执行
-  includes。钩子已完成的外部操作（例如关闭 HNAT）不会随 nft 事务自动回滚。
+- `fw4 start`、`reload` 和 `restart` 在锁内读取最新 ubus 数据，生成临时状态文件和规则，
+  经过 `nft -c` 和前置钩子后才向 nft 提交。渲染、预检、前置钩子或提交失败时返回非零，
+  不发布临时状态，也不执行脚本 include。首次启动失败可修正后直接重试。重载保留动态集合，
+  重启则在同一个 nft 事务中删除旧表并创建新表。以上行为也适用于 init 和热插拔触发的重载。
+- 前置钩子收到 `FW4_RULESET` 指向的临时规则文件，重启与启动使用同一个 `start` 参数。
+  HNAT 已请求启用时，`ac2100-hnat reconcile` 检查 UCI 卸载选项，并在需要时用同一批
+  `nft -c` 命令解析候选规则及其嵌套 include，再列出流表。发现流表或无法确认时会尝试
+  关闭 HNAT。若无法关闭，前置钩子会阻止提交。
+- nft 提交成功后才替换 `fw4.state`，执行脚本 include，最后运行后置钩子核对实际流表。
+  脚本新增的流表只能在执行后被检查。已提交的 nft 事务与钩子的外部操作无法互相回滚。
+  直接在 fw4 之外修改 nft 规则不会触发这些钩子，使用自定义流表前应先停用 HNAT。
 - HNAT 启动和重载时先取得 fw4 锁，再取得 HNAT 锁。锁忙时会记录错误并返回失败，
   可在 fw4 完成后重试。启动和前置钩子对两个流卸载选项均识别 `1/on/yes/true`。
   执行 `nft list flowtables` 成功且无流表时才允许启用。命令缺失或查询失败时，

@@ -54,12 +54,12 @@ static void __attribute__((noreturn, format(printf, 1, 2))) fail(const char *fmt
 	exit(EXIT_FAILURE);
 }
 
-static int number(const char *s, int low, int high)
+static int number(const char *option, const char *s, int low, int high)
 {
 	char *end;
 	long n = strtol(s, &end, 10);
-	if (s == end || *end || n < low || n > high)
-		fail("Invalid parameter '%s', expected %d..%d", s, low, high);
+	if (s == end || *end || (*s != '-' && (*s < '0' || *s > '9')) || n < low || n > high)
+		fail("Invalid %s, expected an integer in %d..%d", option, low, high);
 	return n;
 }
 
@@ -459,14 +459,21 @@ int main(int argc, char **argv)
 		       offsetof(struct bndstrg_msg, data), sizeof(struct btm_command));
 		return 0;
 	}
+	bool check = argc > 1 && !strcmp(argv[1], "--check");
+	if (check) {
+		argc--;
+		argv++;
+	}
 	if (argc != 5)
-		fail("Usage ac2100-bndstrg NEAR_DBM FAR_DBM DWELL_SECONDS COOLDOWN_SECONDS");
-	radios[0].threshold = number(argv[1], -100, -20);
-	radios[1].threshold = number(argv[2], -105, -25);
+		fail("Usage ac2100-bndstrg [--check] NEAR_DBM FAR_DBM DWELL_SECONDS COOLDOWN_SECONDS");
+	radios[0].threshold = number("ac2100_2g.steer_rssi", argv[1], -100, -20);
+	radios[1].threshold = number("ac2100_5g.steer_rssi", argv[2], -105, -25);
 	if (radios[0].threshold <= radios[1].threshold)
-		fail("Near RSSI must be greater than far RSSI");
-	dwell = number(argv[3], 2, 300);
-	cooldown = number(argv[4], 20, 3600);
+		fail("ac2100_2g.steer_rssi must be greater than ac2100_5g.steer_rssi");
+	dwell = number("ac2100_2g.steer_dwell", argv[3], 2, 300);
+	cooldown = number("ac2100_2g.steer_cooldown", argv[4], 20, 3600);
+	if (check)
+		return 0;
 
 	sigset_t signals;
 	sigemptyset(&signals);

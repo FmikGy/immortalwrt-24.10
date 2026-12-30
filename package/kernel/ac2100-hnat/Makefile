@@ -4,7 +4,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=ac2100-hnat
 PKG_VERSION:=5.10.109
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 PKG_LICENSE:=GPL-2.0-only
 PKG_BUILD_PARALLEL:=1
 PKG_FILE_DEPENDS:=$(INCLUDE_DIR)/ac2100-hnat-wifi.h
@@ -35,9 +35,10 @@ define Build/Compile
 endef
 
 define KernelPackage/ac2100-hnat/install
-	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/config $(1)/etc/firewall4.d/pre
+	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/config $(1)/etc/firewall4.d/pre $(1)/etc/firewall4.d/post
 	$(INSTALL_BIN) ./files/ac2100-hnat.init $(1)/etc/init.d/ac2100-hnat
 	$(INSTALL_BIN) ./files/etc/firewall4.d/pre/10-ac2100-hnat $(1)/etc/firewall4.d/pre/10-ac2100-hnat
+	$(LN) ../pre/10-ac2100-hnat $(1)/etc/firewall4.d/post/99-ac2100-hnat
 	$(INSTALL_CONF) ./files/ac2100_hnat.config $(1)/etc/config/ac2100_hnat
 endef
 

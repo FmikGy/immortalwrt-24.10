@@ -6,9 +6,8 @@ init_wireless_driver "$@"
 
 drv_mtwifi_init_device_config() {
 	config_add_string country
-	config_add_boolean bandsteering
-	config_add_boolean irq_affinity
-	config_add_int 'steer_rssi:integer' steer_dwell steer_cooldown
+	# netifd 的布尔转换会丢弃 yes 等别名。保留原始值，让每次修改都触发校验。
+	config_add_string bandsteering irq_affinity steer_rssi steer_dwell steer_cooldown
 }
 
 drv_mtwifi_init_iface_config() {
@@ -78,13 +77,18 @@ mtwifi_close() {
 	rm -f "$profile" "$state/$main"
 }
 
+mtwifi_enabled() {
+	case "$1" in
+		1|on|true|yes) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
 mtwifi_check_pair() {
-	local field a b near far
-	[ "$(uci -q get wireless.ac2100_2g.bandsteering)" = 1 ] &&
-		[ "$(uci -q get wireless.ac2100_5g.bandsteering)" = 1 ] || return 1
-	near="$(uci -q get wireless.ac2100_2g.steer_rssi)"
-	far="$(uci -q get wireless.ac2100_5g.steer_rssi)"
-	[ "${near:--58}" -gt "${far:--74}" ] || return 1
+	local field a b
+	mtwifi_enabled "$(uci -q get wireless.ac2100_2g.bandsteering)" &&
+		mtwifi_enabled "$(uci -q get wireless.ac2100_5g.bandsteering)" || return 1
+	# 引导服务单独校验阈值和时间，参数错误不应导致基础 AP 停机。
 	for field in ssid encryption key ieee80211w network; do
 		a="$(uci -q get "wireless.ac2100_ap2g.$field")"
 		b="$(uci -q get "wireless.ac2100_ap5g.$field")"
@@ -160,7 +164,7 @@ mtwifi_update() {
 
 mtwifi_irq_affinity() {
 	[ "$main" = rai0 ] || return 0
-	if [ "$(uci -q get wireless.ac2100_5g.irq_affinity)" = 1 ]; then
+	if mtwifi_enabled "$1"; then
 		/usr/libexec/ac2100/mt7615-irq enable ||
 			logger -t mtwifi "无法设置 rai0 中断的 CPU 亲和性"
 	else
@@ -171,12 +175,13 @@ mtwifi_irq_affinity() {
 }
 
 mtwifi_setup() {
-	local selected disabled ifaces bandsteering opened="" count=0 failed=0 live next
+	local selected disabled ifaces bandsteering irq_affinity opened="" count=0 failed=0 live next
 	flock -x 9 || return 1
 	json_select config
 	json_get_var selected band
 	json_get_var disabled disabled
 	json_get_var bandsteering bandsteering
+	json_get_var irq_affinity irq_affinity
 	json_select ..
 	[ "ac2100_$selected" = "$1" ] || return 1
 	json_get_keys ifaces interfaces
@@ -185,7 +190,7 @@ mtwifi_setup() {
 		(json_set_namespace wdev && _wireless_set_data && _wireless_set_up)
 		return $?
 	fi
-	if [ "$bandsteering" = 1 ]; then
+	if mtwifi_enabled "$bandsteering"; then
 		mtwifi_check_pair || return 1
 	fi
 	if ! printf '%s' "${data:?}" | ucode /usr/share/ac2100/profile.uc > "$profile.new"; then
@@ -207,12 +212,12 @@ mtwifi_setup() {
 		fi
 		return 1
 	fi
-	mtwifi_irq_affinity
+	mtwifi_irq_affinity "$irq_affinity"
 	if [ "$live" != 1 ] && ! printf '%s\n' "$opened" > "$state/$main"; then
 		mtwifi_close
 		return 1
 	fi
-	if [ "$bandsteering" = 1 ] && [ -f "$state/ra0" ] && [ -f "$state/rai0" ]; then
+	if mtwifi_enabled "$bandsteering" && [ -f "$state/ra0" ] && [ -f "$state/rai0" ]; then
 		# procd 根据命令行参数判断双频引导服务是否需要重新启动。
 		if ! /etc/init.d/ac2100-bndstrg reload 9>&-; then
 			mtwifi_stop_radio

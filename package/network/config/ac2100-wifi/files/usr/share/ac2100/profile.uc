@@ -10,7 +10,7 @@ let five = radio.band == '5g';
 let channel = int(radio.channel);
 let width = radio.htmode;
 let country = radio.country;
-let steering = !!radio.bandsteering;
+let steering = index(['1', 'on', 'true', 'yes'], '' + radio.bandsteering) >= 0;
 let aps = [], uplinks = [];
 
 assert(radio.band == '2g' || five, 'Invalid band');

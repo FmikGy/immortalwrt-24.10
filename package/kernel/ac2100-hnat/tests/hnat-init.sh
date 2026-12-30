@@ -30,7 +30,14 @@ printf 'modprobe %s\n' "$*" >> "$TEST_LOG"
 STUB
 cat > "$stub/nft" <<'STUB'
 #!/bin/sh
-[ "$*" = "list flowtables" ] || exit 2
+if [ -n "$FW4_RULESET" ]; then
+	[ "$1" = -c ] && [ "$2" = "include \"$FW4_RULESET\"
+list flowtables" ] || exit 2
+	echo 'nft candidate' >> "$TEST_LOG"
+else
+	[ "$*" = "list flowtables" ] || exit 2
+	echo 'nft live' >> "$TEST_LOG"
+fi
 case "$TEST_NFT" in
 	active) printf 'table inet fw4 {\n\tflowtable ft {\n\t}\n}\n' ;;
 	empty) exit 0 ;;
@@ -57,13 +64,14 @@ reset_case() {
 	flow=0
 	flow_hw=0
 	nft_result=none
+	candidate=
 }
 
 run_init() {
 	action=$1
 	PATH="$stub" TEST_LOG="$log" TEST_CONTROL="$control" \
 	TEST_HNAT_ENABLED="$hnat" TEST_FLOW="$flow" TEST_FLOW_HW="$flow_hw" \
-	TEST_NFT="$nft_result" AC2100_HNAT_CONTROL="$control" AC2100_FW4_LOCK="$tmp/fw4.lock" \
+	TEST_NFT="$nft_result" FW4_RULESET="$candidate" AC2100_HNAT_CONTROL="$control" AC2100_FW4_LOCK="$tmp/fw4.lock" \
 	AC2100_HNAT_LOCK="$tmp/lock" AC2100_HNAT_STATUS="$tmp/status" \
 	sh -c '. "$1"; shift; "$@"' sh "$init" "$action"
 }
@@ -162,6 +170,35 @@ hnat=1
 run_init reconcile || fail "non-conflicting reconcile failed"
 [ ! -e "$control" ] || fail "reconcile created control"
 if grep -q '^modprobe ' "$log"; then fail "reconcile loaded module"; fi
+
+printf 'include "/etc/nftables.d/*.nft"\n' > "$tmp/rules"
+for mode in candidate live; do
+	for result in none active failed partial empty; do
+		reset_case
+		hnat=1 nft_result=$result
+		if [ "$mode" = candidate ]; then candidate=$tmp/rules; fi
+		printf '1\n' > "$control"
+		run_init reconcile || fail "cannot reconcile $mode $result"
+		grep -q "^nft $mode$" "$log" || fail "did not query $mode ruleset"
+		case "$mode/$result" in
+			*/none|live/empty) assert_control 1 ;;
+			*) assert_control 0 ;;
+		esac
+		if grep -q '^modprobe ' "$log"; then fail "reconcile restarted HNAT"; fi
+	done
+done
+
+reset_case
+candidate=$tmp/missing
+printf '1\n' > "$control"
+run_init reconcile || fail "missing ruleset did not stop HNAT"
+assert_control 0
+
+reset_case
+candidate=$tmp/rules nft_result=active
+mkdir "$control"
+if run_init reconcile 2>/dev/null; then fail "reconcile ignored stop failure"; fi
+rmdir "$control"
 
 reset_case
 hnat=1 flow=1

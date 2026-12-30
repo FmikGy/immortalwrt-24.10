@@ -11,18 +11,27 @@ const serviceList = rpc.declare({
 });
 const systemInfo = rpc.declare({ object: 'system', method: 'info' });
 
+function enabled(value) {
+	return ['1', 'on', 'true', 'yes'].includes(value);
+}
+
+function loadFlag(id) {
+	const value = uci.get('wireless', this.ucisection || id, this.ucioption || this.option);
+	return value == null ? value : (enabled(value) ? '1' : '0');
+}
+
 function syncAndValidateRadios(bands, edited) {
 	const devices = bands.map(band => uci.get('wireless', 'ac2100_' + band));
-	const steering = devices.every(r => r.bandsteering === '1') && bands.length === 2;
+	const steering = devices.every(r => enabled(r.bandsteering)) && bands.length === 2;
 	if (steering) {
-		if (devices.some(r => r.disabled === '1'))
+		if (devices.some(r => enabled(r.disabled)))
 			throw new Error(_('使用双频引导需要同时启用两个频段。'));
 		if (Number(devices[0].steer_rssi || -58) <= Number(devices[1].steer_rssi || -74))
 			throw new Error(_('返回 5 GHz 的信号阈值应高于离开 5 GHz 的信号阈值。'));
 
 		for (const band of bands) {
 			const ap = uci.get('wireless', 'ac2100_ap' + band);
-			if (!ap || ap.device !== 'ac2100_' + band || ap.mode !== 'ap' || ap.disabled === '1')
+			if (!ap || ap.device !== 'ac2100_' + band || ap.mode !== 'ap' || enabled(ap.disabled))
 				throw new Error(_('使用双频引导需要启用两个主网络。'));
 		}
 		const [from, to] = edited === 'ac2100_ap5g'
@@ -34,10 +43,10 @@ function syncAndValidateRadios(bands, edited) {
 	}
 	const networks = uci.sections('wireless', 'wifi-iface');
 	for (const radio of devices) {
-		if (!steering && radio.bandsteering === '1')
+		if (!steering && enabled(radio.bandsteering))
 			uci.set('wireless', radio['.name'], 'bandsteering', '0');
-		if (radio.disabled === '1') continue;
-		const active = networks.filter(n => n.device === radio['.name'] && n.disabled !== '1');
+		if (enabled(radio.disabled)) continue;
+		const active = networks.filter(n => n.device === radio['.name'] && !enabled(n.disabled));
 		const aps = active.filter(n => n.mode === 'ap');
 		if (!aps.length || aps.length > 8 || active.filter(n => n.mode === 'sta').length > 1)
 			throw new Error(_('每个频段需要一至八个接入点，最多支持一个无线客户端。'));
@@ -70,6 +79,8 @@ function addRadio(section, band, sectionId) {
 		const field = section.taboption(band, type, band + '_' + name, ...args);
 		field.ucisection = device;
 		field.ucioption = name;
+		if (type === form.Flag)
+			field.load = loadFlag;
 		return field;
 	}
 	let o = option(form.Flag, 'disabled', _('启用无线'));
@@ -125,6 +136,8 @@ function addSteering(section, sectionId) {
 	let o = section.taboption('steering', form.Flag, 'bandsteering', _('启用双频引导'),
 		_('启用后，两个频段共用 2.4 GHz 主网络的名称、所属网络和认证设置，并自动启用 802.11k/v。编辑任一主网络时，另一频段会同步更新。'));
 	o.rmempty = false;
+	o.load = () => ['ac2100_2g', 'ac2100_5g'].every(device =>
+		enabled(uci.get('wireless', device, 'bandsteering'))) ? '1' : '0';
 	o.write = function(id, value) {
 		for (const device of ['ac2100_2g', 'ac2100_5g'])
 			uci.set('wireless', device, 'bandsteering', value);
@@ -226,6 +239,7 @@ function addNetworks(map, radios, bands) {
 		['ieee80211k', '802.11k'], ['bss_transition', '802.11v BTM']
 	]) {
 		o = section.option(form.Flag, name, title);
+		o.load = loadFlag;
 		o.depends('mode', 'ap');
 		o.modalonly = true;
 	}

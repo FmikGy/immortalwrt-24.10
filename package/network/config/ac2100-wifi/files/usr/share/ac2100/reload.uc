@@ -10,6 +10,7 @@ let five = radio.band == '5g';
 let previous = request.data?.ac2100_state ? json(request.data.ac2100_state) : null;
 
 // 只有双频引导服务读取这些参数。驱动仍需知道双频引导开关。
+radio.bandsteering = index(['1', 'on', 'true', 'yes'], '' + radio.bandsteering) >= 0;
 for (let option in ['steer_rssi', 'steer_dwell', 'steer_cooldown'])
 	delete radio[option];
 

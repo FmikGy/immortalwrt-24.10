@@ -71,8 +71,10 @@ test -x "$root/usr/libexec/ac2100/mt7615-irq"
 qemu-mipsel -L "$root" -0 ash "$root/bin/busybox" -n "$root/usr/libexec/ac2100/mt7615-irq"
 test -x "$root/etc/init.d/ac2100-bndstrg"
 test -x "$root/etc/firewall4.d/pre/10-ac2100-hnat"
-grep -q 'run_pre_hooks' "$root/sbin/fw4"
-grep -Fq 'FW4_RESTART_STATE' "$root/usr/share/ucode/fw4.uc"
+test -x "$root/etc/firewall4.d/post/99-ac2100-hnat"
+grep -q 'run_hooks pre' "$root/sbin/fw4"
+grep -q 'run_hooks post' "$root/sbin/fw4"
+grep -Fq 'FW4_STATE' "$root/usr/share/ucode/fw4.uc"
 grep -Fxq 'destroy table inet fw4' "$root/usr/share/firewall4/templates/ruleset.uc"
 test -x "$root/etc/rc.d/S10boot"
 test -x "$root/etc/rc.d/S20network"
@@ -92,12 +94,14 @@ cmp package/network/services/ac2100-bndstrg/files/ac2100-bndstrg.init "$root/etc
 cmp package/kernel/ac2100-hnat/files/ac2100-hnat.init "$root/etc/init.d/ac2100-hnat"
 cmp package/kernel/ac2100-hnat/files/etc/firewall4.d/pre/10-ac2100-hnat \
 	"$root/etc/firewall4.d/pre/10-ac2100-hnat"
+cmp "$root/etc/firewall4.d/pre/10-ac2100-hnat" "$root/etc/firewall4.d/post/99-ac2100-hnat"
 # 服务状态机、fw4 钩子、无线更新/中断和默认配置权限均用镜像内文件测试。
 sh package/kernel/ac2100-hnat/tests/hnat-init.sh "$root/etc/init.d/ac2100-hnat" "$root"
 sh package/kernel/ac2100-hnat/tests/fw4-hooks.sh "$root/sbin/fw4"
 sh "$pkg/tests/irq.sh" "$root/usr/libexec/ac2100/mt7615-irq"
 sh "$pkg/tests/defaults-perm.sh" "$root/etc/uci-defaults/90-ac2100-wireless"
 sh "$pkg/tests/mtwifi-live.sh" "$root/lib/netifd/wireless/mtwifi.sh"
+bash package/network/services/ac2100-bndstrg/tests/service.sh "$root"
 cc -std=c11 -Wall -Wextra -Werror \
 	package/network/services/ac2100-bndstrg/tests/btm_parse.c -o "$dest/btm-parse"
 "$dest/btm-parse"
@@ -171,8 +175,8 @@ for hook in register unregister rx tx flush; do
 	done
 done
 # 核对无线驱动、双频引导和硬件转发模块的版本。
-for spec in 'ac2100-wifi - 1.0-r9' \
-	'ac2100-bndstrg - 3.1.3-r2' "kmod-ac2100-hnat - $kernel_version.5.10.109-r4" \
+for spec in 'ac2100-wifi - 1.0-r10' \
+	'ac2100-bndstrg - 3.1.3-r3' "kmod-ac2100-hnat - $kernel_version.5.10.109-r5" \
 	"kmod-ac2100-mt7603e - $kernel_version.4.1.2.0-r7" "kmod-ac2100-mt7615d - $kernel_version.5.1.0.0-r4"; do
 	grep -Fx "$spec" "$manifest"
 done

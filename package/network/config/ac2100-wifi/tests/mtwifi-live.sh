@@ -117,6 +117,25 @@ run_success() (
 	if grep -q '^rmmod ' "$log"; then fail "successful live update unloaded the driver"; fi
 )
 
+run_flags() (
+	setup_case
+	config_add_string() { printf '%s\n' "$@"; }
+	drv_mtwifi_init_device_config > "$tmp/strings"
+	for option in bandsteering irq_affinity steer_rssi steer_dwell steer_cooldown; do
+		grep -Fxq "$option" "$tmp/strings" || fail "$option may be lost during netifd conversion"
+	done
+	for flag in 1 on yes true; do
+		mtwifi_enabled "$flag" || fail "rejected $flag"
+		mtwifi_irq_affinity "$flag"
+		[ "$(tail -1 "$log")" = 'irq enable' ] || fail "did not enable IRQ for $flag"
+	done
+	for flag in 0 off no false ''; do
+		if mtwifi_enabled "$flag"; then fail "accepted $flag"; fi
+		mtwifi_irq_affinity "$flag"
+		[ "$(tail -1 "$log")" = 'irq disable' ] || fail "did not disable IRQ for $flag"
+	done
+)
+
 run_command_failure() (
 	setup_case
 	live=1
@@ -155,6 +174,7 @@ run_modprobe_failure() (
 	[ ! -e "$profile" ] || fail "profile remained after failed reload cleanup"
 )
 
+run_flags
 run_success
 run_command_failure
 run_stop_failure

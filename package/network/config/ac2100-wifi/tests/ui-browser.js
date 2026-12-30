@@ -26,8 +26,8 @@ const customView = readFileSync(resolve(__dirname, '../wireless.js'));
 const uciStub = String.raw`'use strict';
 'require baseclass';
 const data = {
-	ac2100_2g: { '.type': 'wifi-device', type: 'mtwifi', band: '2g', disabled: '1' },
-	ac2100_5g: { '.type': 'wifi-device', type: 'mtwifi', band: '5g', disabled: '1' },
+	ac2100_2g: { '.type': 'wifi-device', type: 'mtwifi', band: '2g', disabled: 'false', bandsteering: 'yes' },
+	ac2100_5g: { '.type': 'wifi-device', type: 'mtwifi', band: '5g', disabled: '0', bandsteering: 'on', irq_affinity: 'true' },
 	ac2100_ap2g: { '.type': 'wifi-iface', device: 'ac2100_2g', mode: 'ap' },
 	ac2100_ap5g: { '.type': 'wifi-iface', device: 'ac2100_5g', mode: 'ap' }
 };
@@ -211,6 +211,8 @@ const server = http.createServer((req, res) => {
 			deps[field.option] = field.transformDepList(section.section).map(d => Object.keys(d)[0]);
 		const result = {
 			sectionId: section.section,
+			flags: Object.fromEntries(await Promise.all(fields.filter(f => f instanceof form.Flag)
+				.map(async f => [f.option, await f.load(section.section)]))),
 			ids: [...domIds],
 			deps,
 			fields: fields.map(f => ({ option: f.option, ucisection: f.ucisection, ucioption: f.ucioption }))
@@ -225,6 +227,8 @@ const server = http.createServer((req, res) => {
 	assert(!state.error, state.error);
 	assert.deepEqual(errors, [], errors.join('\n'));
 	assert.equal(state.sectionId, 'ac2100_2g');
+	assert.deepEqual(state.flags, { '2g_disabled': '0', '5g_disabled': '0',
+		'5g_irq_affinity': '1', bandsteering: '1' });
 	assert.deepEqual(state.missing || [], [], 'unresolved dependencies');
 	const fields = Object.fromEntries(state.fields.map(f => [f.option, f]));
 	for (const name of ['5g_country', '5g_channel', '5g_htmode', '5g_irq_affinity'])
