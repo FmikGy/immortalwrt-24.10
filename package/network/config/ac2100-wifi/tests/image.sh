@@ -42,7 +42,7 @@ for port in 2 3 4; do
 	test "$(fdtget "$dtb" "$node" label)" = "lan$((port - 1))"
 	test "$(fdtget "$dtb" "$node" status)" = okay
 done
-for flag in AC2100_SDK_HNAT NETFILTER_EGRESS NETFILTER_FAMILY_BRIDGE NET_SWITCHDEV NF_CONNTRACK_MARK; do
+for flag in AC2100_HNAT_API AC2100_SDK_HNAT NETFILTER_EGRESS NETFILTER_FAMILY_BRIDGE NET_SWITCHDEV NF_CONNTRACK_MARK; do
 	grep -Fx "CONFIG_$flag=y" "$kernel_config"
 done
 "$tools/fwtool" -i "$dest/metadata.json" "$image"
@@ -72,6 +72,8 @@ qemu-mipsel -L "$root" -0 ash "$root/bin/busybox" -n "$root/usr/libexec/ac2100/m
 test -x "$root/etc/init.d/ac2100-bndstrg"
 test -x "$root/etc/firewall4.d/pre/10-ac2100-hnat"
 grep -q 'run_pre_hooks' "$root/sbin/fw4"
+grep -Fq 'FW4_RESTART_STATE' "$root/usr/share/ucode/fw4.uc"
+grep -Fxq 'destroy table inet fw4' "$root/usr/share/firewall4/templates/ruleset.uc"
 test -x "$root/etc/rc.d/S10boot"
 test -x "$root/etc/rc.d/S20network"
 qemu-mipsel -L "$root" -0 ash "$root/bin/busybox" -n "$root/etc/uci-defaults/90-ac2100-wireless"
@@ -169,12 +171,12 @@ for hook in register unregister rx tx flush; do
 	done
 done
 # 核对无线驱动、双频引导和硬件转发模块的版本。
-for spec in 'ac2100-wifi - 1.0-r7' \
-	'ac2100-bndstrg - 3.1.3-r2' "kmod-ac2100-hnat - $kernel_version.5.10.109-r3" \
-	"kmod-ac2100-mt7603e - $kernel_version.4.1.2.0-r6" "kmod-ac2100-mt7615d - $kernel_version.5.1.0.0-r3"; do
+for spec in 'ac2100-wifi - 1.0-r9' \
+	'ac2100-bndstrg - 3.1.3-r2' "kmod-ac2100-hnat - $kernel_version.5.10.109-r4" \
+	"kmod-ac2100-mt7603e - $kernel_version.4.1.2.0-r7" "kmod-ac2100-mt7615d - $kernel_version.5.1.0.0-r4"; do
 	grep -Fx "$spec" "$manifest"
 done
-for name in kmod-nf-conntrack firewall4; do
+for name in kmod-nf-conntrack firewall4 nftables-json flock; do
 	grep "^$name - " "$manifest"
 done
 if grep -E '^(kmod-mt76|wpad|hostapd|wpa-supplicant)' "$manifest"; then

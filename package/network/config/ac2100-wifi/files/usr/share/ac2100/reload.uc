@@ -13,10 +13,16 @@ let previous = request.data?.ac2100_state ? json(request.data.ac2100_state) : nu
 for (let option in ['steer_rssi', 'steer_dwell', 'steer_cooldown'])
 	delete radio[option];
 
+// mtwifi_setup() 在每次更新后单独应用中断亲和性。
+if (five)
+	delete radio.irq_affinity;
+
 // 接口顺序、所属网络和网桥均参与比较。AP 编号与 profile.uc 一致。
 let settings = {};
 let slot = 0;
 for (let id, vif in request.interfaces) {
+	// netifd 从第二次 setup 起回填 data.ifname 等运行状态，AP 和 STA 均有。
+	delete vif.data;
 	let cfg = vif.config;
 	if (cfg.mode != 'ap')
 		continue;

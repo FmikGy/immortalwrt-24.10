@@ -30,23 +30,54 @@ run_irq() {
 reset
 run_irq enable || fail "enable failed"
 [ "$(cat "$proc/7/smp_affinity_list")" = 3 ] || fail "affinity was not changed"
-[ "$(cat "$state")" = "7 0" ] || fail "original affinity was not saved"
+[ "$(cat "$state")" = "7 0-3" ] || fail "original allowed list was not saved"
 
 # 模拟内核把写入的亲和性反映到 effective_affinity_list。
 printf '3\n' > "$proc/7/effective_affinity_list"
+run_irq enable || fail "second enable failed"
+[ "$(cat "$state")" = "7 0-3" ] || fail "second enable lost original list"
 printf '1\n' > "$proc/7/effective_affinity_list"
 run_irq disable || fail "disable with user override failed"
-[ "$(cat "$proc/7/effective_affinity_list")" = 1 ] ||
+[ "$(cat "$proc/7/smp_affinity_list")" = 3 ] ||
 	fail "disable overwrote a later user setting"
 [ ! -e "$state" ] || fail "state was not removed after user override"
 
 reset
-run_irq enable || fail "enable failed before restore"
+for cycle in 1 2; do
+	printf '0\n' > "$proc/7/effective_affinity_list"
+	run_irq enable || fail "enable failed in cycle $cycle"
+	[ "$(cat "$proc/7/smp_affinity_list")" = 3 ] || fail "cycle $cycle did not pin IRQ"
+	printf '3\n' > "$proc/7/effective_affinity_list"
+	run_irq disable || fail "restore failed in cycle $cycle"
+	[ "$(cat "$proc/7/smp_affinity_list")" = 0-3 ] || fail "allowed list was not restored"
+	[ ! -e "$state" ] || fail "state was not removed after restore"
+	run_irq disable || fail "second disable was not a no-op"
+done
+
+reset
+run_irq enable
 printf '3\n' > "$proc/7/effective_affinity_list"
-run_irq disable || fail "restore failed"
-[ "$(cat "$proc/7/smp_affinity_list")" = 0 ] || fail "original affinity was not restored"
-[ ! -e "$state" ] || fail "state was not removed after restore"
-run_irq disable || fail "second disable was not a no-op"
+printf '1-3\n' > "$proc/7/smp_affinity_list"
+run_irq disable
+[ "$(cat "$proc/7/smp_affinity_list")" = 1-3 ] || fail "manual allowed list was overwritten"
+[ ! -e "$state" ] || fail "state survived manual override"
+
+for event in changed removed; do
+	reset
+	run_irq enable
+	printf '3\n' > "$proc/7/effective_affinity_list"
+	if [ "$event" = changed ]; then printf '8\n' > "$sys/irq"; else rm "$sys/irq"; fi
+	run_irq disable
+	[ "$(cat "$proc/7/smp_affinity_list")" = 3 ] || fail "wrote stale IRQ after $event"
+	[ ! -e "$state" ] || fail "state survived $event"
+done
+
+reset
+run_irq enable
+printf '7 0\n' > "$state"
+printf '3\n' > "$proc/7/effective_affinity_list"
+run_irq disable
+[ "$(cat "$proc/7/smp_affinity_list")" = 0-3 ] || fail "legacy state pinned IRQ to CPU0"
 
 reset
 printf '4-7\n' > "$proc/7/smp_affinity_list"

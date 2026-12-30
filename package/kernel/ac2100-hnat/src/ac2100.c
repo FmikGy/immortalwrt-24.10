@@ -607,6 +607,9 @@ static int ac2100_probe(struct platform_device *pdev)
 	struct mtk_hnat *h;
 	int err;
 
+	/* A build-only module must not install flow hooks on a native PPE. */
+	if (!IS_ENABLED(CONFIG_AC2100_SDK_HNAT))
+		return -ENODEV;
 	if (!of_machine_is_compatible("xiaomi,mi-router-ac2100") &&
 	    !of_machine_is_compatible("xiaomi,redmi-router-ac2100"))
 		return -ENODEV;

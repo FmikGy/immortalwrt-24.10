@@ -1,6 +1,7 @@
 'use strict';
 
 import { stdin } from 'fs';
+import { cursor } from 'uci';
 
 // netifd 已移除停用的接口。使用具名字段，避免将 SSID 和密码拼接成分隔列表。
 let request = json(stdin.read('all'));
@@ -34,12 +35,37 @@ function valid_text(s, min, max) {
 	       index(s, '\x00') < 0 && !match(s, /[[:cntrl:]]/);
 }
 
+function is_main_ap(id, cfg) {
+	// netifd 按频段给未停用的 wifi-iface 编号，STA 也占一个编号。
+	// setup 只带编号，所属网络临时停用时编号还可能不连续。
+	let c = cursor(ARGV[0] || '/etc/config');
+	assert(c.load('wireless'), 'Cannot load wireless configuration');
+	let device = 'ac2100_' + radio.band;
+	let interfaces = {};
+	let next = 0;
+	c.foreach('wireless', 'wifi-iface', (v) => {
+		let devices = type(v.device) == 'array' ? v.device : [v.device];
+		if (index(devices, device) >= 0 && index(['1', 'on', 'yes', 'true'], v.disabled) < 0)
+			interfaces['' + next++] = v;
+	});
+	let ap = interfaces[id];
+	if (!ap || ap['.name'] != 'ac2100_ap' + radio.band || ap.mode != 'ap')
+		return false;
+
+	// UCI 可能在 netifd 生成请求后发生改变，避免将旧请求中的访客 AP 当作主网络。
+	let networks = type(ap.network) == 'array' ? ap.network : split(ap.network || '', /[[:space:]]+/);
+	return ap.ssid === cfg.ssid && ap.encryption === cfg.encryption &&
+	       (cfg.encryption == 'none' || ap.key === cfg.key) &&
+	       int(ap.ieee80211w || 0) == int(cfg.ieee80211w || 0) &&
+	       sprintf('%J', networks) == sprintf('%J', cfg.network);
+}
+
 for (let id, vif in request.interfaces) {
 	let cfg = vif.config;
 	assert(!length(vif.vlans) && !length(vif.stas), 'Per-station settings and dynamic VLANs are unsupported');
 	assert(cfg.mode == 'ap' || cfg.mode == 'sta', 'Unsupported operating mode');
 	if (steering && cfg.mode == 'ap' && length(aps) == 0)
-		assert(vif.name == 'ac2100_ap' + radio.band, 'Steering requires the main access point first');
+		assert(is_main_ap(id, cfg), 'Steering requires the main access point first');
 	assert(valid_text(cfg.ssid, 1, 32), 'SSID must contain 1 to 32 bytes');
 	assert(cfg.encryption == 'psk2' || cfg.encryption == 'none', 'Select WPA2-PSK or open');
 	if (cfg.encryption == 'psk2')

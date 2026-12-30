@@ -23,7 +23,7 @@ struct ac2100_hnat_ops {
 int ac2100_hnat_register(const struct ac2100_hnat_ops *ops);
 void ac2100_hnat_unregister(const struct ac2100_hnat_ops *ops);
 
-#if IS_ENABLED(CONFIG_AC2100_SDK_HNAT)
+#if IS_ENABLED(CONFIG_AC2100_HNAT_API)
 /* 以太网驱动持有 RTNL，在首个端口启动和最后一个端口停用时调用。 */
 int ac2100_hnat_fe_start(void __iomem *base, struct device *dma_dev);
 void ac2100_hnat_fe_stop(void);

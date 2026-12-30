@@ -37,7 +37,8 @@ if [ "$action" = enable ]; then
 	# 保留用户或其他服务已经指定的 CPU。
 	[ "$allowed" = 0-3 ] && [ "$current" = 0 ] || exit 0
 	mkdir -p "${state%/*}"
-	printf '%s %s\n' "$irq" "$current" > "$state" || exit 1
+	# effective_affinity_list 只反映当前投递的 CPU，恢复时要写回允许列表。
+	printf '%s %s\n' "$irq" "$allowed" > "$state" || exit 1
 	if ! echo 3 > "$dir/smp_affinity_list"; then
 		rm -f "$state"
 		exit 1
@@ -56,10 +57,22 @@ else
 			exit 1
 		;;
 	esac
+	case "$saved_affinity" in
+		0-3) ;;
+		# 旧版只在允许列表为 0-3 时生效，却记录了实际 CPU 0。
+		0) saved_affinity=0-3 ;;
+		*) rm -f "$state"; exit 1 ;;
+	esac
 	dir="$proc/$saved_irq"
-	[ -d "$dir" ] || { rm -f "$state"; exit 0; }
+	# 接口可能已移除，旧 IRQ 也可能已分配给其他设备。
+	if [ ! -d "$dir" ] || [ ! -r "$sysdev/irq" ] ||
+	   ! read -r irq < "$sysdev/irq" || [ "$irq" != "$saved_irq" ]; then
+		rm -f "$state"
+		exit 0
+	fi
+	read -r allowed < "$dir/smp_affinity_list"
 	read -r current < "$dir/effective_affinity_list"
-	if [ "$current" = 3 ]; then
+	if [ "$allowed" = 3 ] && [ "$current" = 3 ]; then
 		echo "$saved_affinity" > "$dir/smp_affinity_list" || exit 1
 	fi
 	rm -f "$state"

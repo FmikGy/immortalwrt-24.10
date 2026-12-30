@@ -8,7 +8,7 @@ the FE lifetime with registration of the external AC2100 PPE driver.
  	u64			kcov_handle;
  #endif
 +
-+#ifdef CONFIG_AC2100_SDK_HNAT
++#ifdef CONFIG_AC2100_HNAT_API
 +	__u32			ac2100_hnat[3];
 +#endif
  
@@ -16,11 +16,11 @@ the FE lifetime with registration of the external AC2100 PPE driver.
  
 --- a/drivers/net/ethernet/mediatek/Kconfig
 +++ b/drivers/net/ethernet/mediatek/Kconfig
-@@ -25,6 +25,16 @@ config NET_MEDIATEK_SOC
+@@ -25,6 +25,23 @@ config NET_MEDIATEK_SOC
  	  This driver supports the gigabit ethernet MACs in the
  	  MediaTek SoC family.
  
-+config AC2100_SDK_HNAT
++config AC2100_HNAT_API
 +	bool "Xiaomi/Redmi AC2100 SDK HNAT interface"
 +	depends on SOC_MT7621 && NET_MEDIATEK_SOC=y
 +	depends on BRIDGE && NETFILTER
@@ -29,6 +29,13 @@ the FE lifetime with registration of the external AC2100 PPE driver.
 +	  Provide the packet metadata and frame engine callbacks required
 +	  by the external SDK HNAT module on the Xiaomi/Redmi AC2100.
 +	  The Ethernet driver owns the frame engine register mapping.
++
++config AC2100_SDK_HNAT
++	bool "Reserve the AC2100 PPE for SDK HNAT"
++	depends on AC2100_HNAT_API
++	help
++	  Select only for images that install the SDK HNAT service.
++	  Leave disabled for build-only modules to retain native offload.
 +
  config NET_MEDIATEK_STAR_EMAC
  	tristate "MediaTek STAR Ethernet MAC support"
@@ -39,10 +46,10 @@ the FE lifetime with registration of the external AC2100 PPE driver.
  endif
  obj-$(CONFIG_NET_MEDIATEK_SOC_WED) += mtk_wed_ops.o
  obj-$(CONFIG_NET_MEDIATEK_STAR_EMAC) += mtk_star_emac.o
-+obj-$(CONFIG_AC2100_SDK_HNAT) += ac2100_hnat.o
++obj-$(CONFIG_AC2100_HNAT_API) += ac2100_hnat.o
 --- /dev/null
 +++ b/drivers/net/ethernet/mediatek/ac2100_hnat.c
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,167 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <linux/device.h>
 +#include <linux/dma-mapping.h>
@@ -120,6 +127,8 @@ the FE lifetime with registration of the external AC2100 PPE driver.
 +{
 +	int ret = 0;
 +
++	if (!IS_ENABLED(CONFIG_AC2100_SDK_HNAT))
++		return -EOPNOTSUPP;
 +	if (!ops || !ops->eth_rx || !ops->fe_start || !ops->fe_stop)
 +		return -EINVAL;
 +	if (!of_machine_is_compatible("xiaomi,mi-router-ac2100") &&

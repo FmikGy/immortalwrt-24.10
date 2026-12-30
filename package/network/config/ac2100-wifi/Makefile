@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ac2100-wifi
 PKG_VERSION:=1.0
-PKG_RELEASE:=7
+PKG_RELEASE:=9
 
 AC2100_SDK_SUBDIR:=package/emortal/mt-drivers/mt_wifi/files
 AC2100_DEVICE_DEPENDS:=@(TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-ac2100||TARGET_ramips_mt7621_DEVICE_xiaomi_redmi-router-ac2100)

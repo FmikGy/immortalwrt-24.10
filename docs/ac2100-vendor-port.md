@@ -21,8 +21,8 @@ OpenWrt 内核补丁栈。
 
 - `kmod-ac2100-mt7603e`、`kmod-ac2100-mt7615d`：2.4/5 GHz 厂商无线模块。通过
   NVMEM 只读读取 `factory` 的校准数据；固件和策略表由固定版本源码生成。
-- `kmod-ac2100-hnat`：SDK HNAT 流表引擎。内核中通过 `CONFIG_AC2100_SDK_HNAT`
-  启用，运行时由独立的 UCI 开关控制是否激活。包内还安装 firewall4 的前置钩子
+- `kmod-ac2100-hnat` 提供 SDK HNAT 流表引擎、`nftables-json` 和 `flock` 依赖。
+  运行时由独立的 UCI 开关控制是否激活。包内还安装 firewall4 的前置钩子
   `/etc/firewall4.d/pre/10-ac2100-hnat`。
 - `ac2100-wifi`：netifd 无线驱动脚本、UCI 配置生成、状态后端和定制 LuCI
   无线页面。补丁以镜像根文件系统覆盖层方式安装，不修改上游 LuCI 源文件。
@@ -43,6 +43,20 @@ make -j"$(nproc)"
 `wpad`，否则会与厂商模块或控制面冲突。`configs/ac2100-vendor.config` 已作此选择。
 原版 `mt76` 构建仍用 `configs/ac2100-stock.config`，两者不共用同一个 `.config`。
 
+### HNAT 编译与硬件归属
+
+| `CONFIG_PACKAGE_kmod-ac2100-hnat` | `CONFIG_AC2100_HNAT_API` | `CONFIG_AC2100_SDK_HNAT` | AC2100 的 PPE |
+| --- | --- | --- | --- |
+| 未选 | 关 | 关 | 原生驱动 |
+| `m`，包括 stock 加 `CONFIG_ALL_KMODS=y` | 开 | 关 | 原生驱动 |
+| `y`，随镜像安装 | 开 | 开 | 为 SDK 预留 |
+
+只编译备用包时，内核仍提供 SDK 所需的 `sk_buff` 字段和回调接口。原生 PPE/TC
+和 DSA 去标签路径保持启用，SDK 注册会返回 `-EOPNOTSUPP`。只有选为 `y` 时，
+厂商无线模块才引用 HNAT 符号。已刷入 `m` 配置的机器需要换用带 HNAT 的内核和
+配套模块才能接管 PPE。执行 `make defconfig` 后可在仓库根目录运行
+`sh package/kernel/ac2100-hnat/tests/config.sh` 检查配置合并结果。
+
 ## 默认状态和安全行为
 
 - 首次出现 `/etc/config/wireless` 时，两个频段均为关闭状态，生成的默认 AP 使用
@@ -52,9 +66,16 @@ make -j"$(nproc)"
   新的 `ac2100_*` 频段以关闭状态建立，需要在自定义无线页面重新配置。厂商版之间
   的保留配置升级会保留已启用的配置。
 - 双频引导默认关闭。页面只在两个频段都启用、主网络设置兼容时才允许开启。
+  netifd 的 setup 请求使用每个频段独立的数字编号。生成驱动配置时按 UCI 中未停用的
+  接口顺序匹配编号，STA 也占用编号。首个实际启用的 AP 必须对应本频段的主网络
+  `ac2100_ap2g` 或 `ac2100_ap5g`，并且网络、名称和认证参数要与当前配置一致。
+- 首次切换客户端隔离时，无线脚本忽略 netifd 回填的 AP 和 STA 运行数据
+  `data.ifname` 等，通过 `iwpriv` 更新。接口顺序、网络、网桥、信道或密钥变化
+  仍会重载对应频段。在线更新失败时保留原有的驱动重载恢复流程。
 - 5 GHz 的“中断亲和性优化”可由 `wireless.ac2100_5g.irq_affinity=1` 或页面开关
   启用，默认关闭。只在允许 CPU 为 `0-3` 且当前有效亲和性为 CPU0 时，把 5 GHz
-  中断移到 CPU3；记录原值，关闭选项或停止无线时只还原仍由本功能设置的亲和性。
+  中断移到 CPU3。单独切换此开关无需重载模块。关闭选项或停止无线时，只有设备
+  IRQ 未变、允许列表和实际生效值都仍为 `3`，才恢复原始允许列表 `0-3`。
 - HNAT 的 UCI 配置初始为关闭。**只要厂商内核的 `CONFIG_AC2100_SDK_HNAT` 生效，
   `mtk_eth_soc` 就会在 probe 时关闭原生 PPE/TC 硬件卸载和硬件 DSA 去标签；运行时
   关闭 HNAT 不会回退到原生硬件卸载。**这是避免两个流卸载引擎及两种 DSA 处理方式
@@ -68,9 +89,15 @@ make -j"$(nproc)"
   规则前禁用 HNAT；无法写入 sysfs 时钩子返回失败，firewall4 中止本次应用并保留
   旧规则集。所有会应用规则集的入口（init、hotplug 的 `fw4 -q reload` 和直接调用
   `fw4 start/reload/restart`）都会经过这个钩子。
-- HNAT 启动时同时检查 firewall UCI 和 `nft list flowtables` 的实际结果，因此即使
-  UCI 已改成关闭、旧 firewall 流表仍然存在，也不会启用 HNAT。关闭 firewall 流卸载
-  不会自动启用 HNAT，需要显式 reload HNAT 服务。
+- `fw4 restart` 在锁内生成临时规则和状态文件，通过 `nft -c` 检查后调用一次
+  `start` 钩子。删除旧表和创建新表在同一 nft 事务中完成。渲染、预检、钩子或
+  nft 提交失败时保留旧表和旧状态文件。提交成功后才替换 `fw4.state` 并执行
+  includes。钩子已完成的外部操作（例如关闭 HNAT）不会随 nft 事务自动回滚。
+- HNAT 启动和重载时先取得 fw4 锁，再取得 HNAT 锁。锁忙时会记录错误并返回失败，
+  可在 fw4 完成后重试。启动和前置钩子对两个流卸载选项均识别 `1/on/yes/true`。
+  执行 `nft list flowtables` 成功且无流表时才允许启用。命令缺失或查询失败时，
+  服务会尝试关闭 HNAT、记录错误并返回失败。关闭 firewall 流卸载不会自动启用
+  HNAT，需要显式重载 HNAT 服务。
 - LAN 使用 DSA，入站帧在正常网络栈处理前仍带 MTK DSA 标签。为避免把标签直接送入
   Wi‑Fi 驱动，当前只有 WAN 和内部 QDMA 回送来源会执行 `eth_rx` 的 Wi‑Fi 直接投递；
   LAN DSA 入站帧回到正常 DSA/转发路径处理。WAN→Wi‑Fi 的厂商快速路径保留，LAN→Wi‑Fi
@@ -88,7 +115,7 @@ uci commit ac2100_hnat
 /etc/init.d/ac2100-hnat start
 ```
 
-无线模块会引用 HNAT 的导出符号，内核可能因模块依赖自动加载 `mtkhnat`。此时模块保持
+厂商预设的无线模块会引用 HNAT 导出的符号，内核可能因模块依赖自动加载 `mtkhnat`。此时模块保持
 未激活状态，只有启动脚本检查通过后写入 `/sys/module/mtkhnat/parameters/enable` 才会
 启动流表引擎。`enable=1` 表示已请求启用，若当时没有已打开的以太网接口，引擎会一直
 保持待命，直到首个接口启动。`/sys/kernel/debug/ac2100_hnat/status` 分别显示

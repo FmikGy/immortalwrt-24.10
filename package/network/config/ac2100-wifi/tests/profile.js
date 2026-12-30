@@ -4,14 +4,29 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
 const { resolve } = require('node:path');
 
 const [program, ...args] = process.argv.slice(2);
 assert(program, '需要指定 ucode 命令和模块搜索路径');
-args.push(resolve(__dirname, '../files/usr/share/ac2100/profile.uc'));
+const dir = mkdtempSync(resolve(tmpdir(), 'ac2100-profile-'));
+process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+args.push(resolve(__dirname, '../files/usr/share/ac2100/profile.uc'), dir);
 
-function run(config, vifs, expected, rejection) {
-	const interfaces = Object.fromEntries(vifs.map((v, i) => [String(i + 1).padStart(2, '0'), v]));
+function run(config, vifs, expected, rejection, sections = vifs) {
+	// Section names belong to UCI. netifd passes only per-device numeric ids to setup.
+	const interfaces = Object.fromEntries(vifs.map(({ id, config, vlans = {}, stas = {} }, i) =>
+		[String(id ?? i), { config, vlans, stas }]));
+	if (config.bandsteering) {
+		const wireless = sections.map(({ section, config: cfg }, i) => [
+			"config wifi-iface '" + (section || 'other' + i) + "'",
+			" option device 'ac2100_" + config.band + "'",
+			...Object.entries(cfg).map(([k, v]) => " option " + k + " '" +
+				(Array.isArray(v) ? v.join(' ') : v) + "'")
+		].join('\n')).join('\n');
+		writeFileSync(resolve(dir, 'wireless'), wireless + '\n', { mode: 0o600 });
+	}
 	const result = spawnSync(program, args, {
 		input: JSON.stringify({ config, interfaces }), encoding: 'utf8'
 	});
@@ -32,16 +47,16 @@ function run(config, vifs, expected, rejection) {
 
 const name = randomBytes(6).toString('hex');
 const key = randomBytes(16).toString('hex');
-const ap = {mode: 'ap', encryption: 'psk2', key, ssid: name};
-const extra = {config: {mode: 'ap', encryption: 'none', ssid: name + '-2', hidden: true, isolate: true}};
+const ap = {mode: 'ap', encryption: 'psk2', key, ssid: name, network: ['lan']};
+const extra = {config: {mode: 'ap', encryption: 'none', ssid: name + '-2', network: ['guest'], hidden: true, isolate: true}};
 const client = {config: {...ap, mode: 'sta', ssid: name + '-3'}};
 
 for (const [band, channel, htmode, streams] of [
 	['2g', '6', 'HT40', 2], ['5g', '36', 'VHT80', 4]
 ]) {
 	const config = {band, channel, htmode, country: 'US'};
-	const main = {name: 'ac2100_ap' + band, config: {...ap, ieee80211w: 2}};
-	const open = {name: main.name, config: {mode: 'ap', ssid: 'AC2100', encryption: 'none'}};
+	const main = {section: 'ac2100_ap' + band, config: {...ap, ieee80211w: 2}};
+	const open = {section: main.section, config: {mode: 'ap', ssid: 'AC2100', network: ['lan'], encryption: 'none'}};
 	const profile = run({...config, country: 'CN', htmode: band === '2g' ? 'HT20' : 'VHT80', bandsteering: true},
 		[open], ['SSID1=AC2100', 'AuthMode=OPEN', 'EncrypType=NONE', 'PMFMFPC=0', 'PMFMFPR=0',
 			'BandSteering=1', 'BndStrgBssIdx=1', 'RRMEnable=1', 'WNMEnable=1']);
@@ -62,6 +77,18 @@ for (const [band, channel, htmode, streams] of [
 	run(config, [client], [], 'one to eight access points');
 	run(config, Array(9).fill(main), [], 'one to eight access points');
 	run({...config, bandsteering: true}, [extra, main], [], 'main access point first');
+	const steering = {...config, bandsteering: true};
+	const disabled = {config: {...extra.config, disabled: '1'}};
+	run(steering, [client, main, extra], ['SSID1=' + name, 'BndStrgBssIdx=1;0'],
+		null, [disabled, client, main, extra]);
+	// A temporarily down network leaves a hole in netifd's per-radio interface ids.
+	run(steering, [{...main, id: 1}], ['BndStrgBssIdx=1'], null, [client, main]);
+	run(steering, [{...extra, id: 1}], [], 'main access point first', [main, extra]);
+	run(steering, [{config: main.config}, main], [], 'main access point first');
+	run(steering, [extra], [], 'main access point first', [main]);
+	run(steering, [main], [], 'main access point first', [{...main, config: {...main.config, network: ['guest']}}]);
+	run(steering, [main], [], 'main access point first', [{...main, config: {...main.config, disabled: '1'}}]);
+	run(steering, [main], [], 'main access point first', [{...main, section: 'ac2100_ap' + (band === '2g' ? '5g' : '2g')}]);
 	run({...config, channel: channel + 'x'}, [main], [], 'Invalid channel number');
 	run(config, [{config: {...ap, key: key + '\nChannel=1'}}], [], 'Invalid WPA2 key');
 	run(config, [{config: {...ap, ssid: name + '\0'}}], [], 'SSID must contain');

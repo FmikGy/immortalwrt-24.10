@@ -4,7 +4,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=ac2100-hnat
 PKG_VERSION:=5.10.109
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-2.0-only
 PKG_BUILD_PARALLEL:=1
 PKG_FILE_DEPENDS:=$(INCLUDE_DIR)/ac2100-hnat-wifi.h
@@ -17,9 +17,16 @@ include $(INCLUDE_DIR)/package.mk
 define KernelPackage/ac2100-hnat
   SUBMENU:=Network Devices
   TITLE:=MediaTek SDK hardware NAT for Xiaomi AC2100
-  DEPENDS:=$(AC2100_DEVICE_DEPENDS) +kmod-nf-conntrack
-  KCONFIG:=CONFIG_AC2100_SDK_HNAT=y CONFIG_NETFILTER_EGRESS=y
+  DEPENDS:=$(AC2100_DEVICE_DEPENDS) +kmod-nf-conntrack +nftables-json +flock
+  KCONFIG:=CONFIG_AC2100_HNAT_API=y CONFIG_NETFILTER_EGRESS=y
   FILES:=$(PKG_BUILD_DIR)/mtkhnat.ko
+endef
+
+# KCONFIG applies to both m and y. Reserve the PPE only for installed HNAT.
+define KernelPackage/ac2100-hnat/config
+  config KERNEL_AC2100_SDK_HNAT
+    bool
+    default y if PACKAGE_kmod-ac2100-hnat=y
 endef
 
 define Build/Compile

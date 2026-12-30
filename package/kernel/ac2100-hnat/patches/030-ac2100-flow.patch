@@ -9,7 +9,7 @@ callbacks. On this board the RX callback runs before eth_type_trans().
 +#include <asm/unaligned.h>
 +#include "ac2100.h"
 @@ -50 +50,2 @@
-+#ifndef CONFIG_AC2100_SDK_HNAT
++#ifndef CONFIG_AC2100_HNAT_API
  static struct ipv6hdr mape_l2w_v6h;
 @@ -480 +481,3 @@
 -unsigned int do_hnat_ge_to_ext(struct sk_buff *skb, const char *func)
@@ -24,7 +24,7 @@ callbacks. On this board the RX callback runs before eth_type_trans().
  
  	if (IS_IPV4_GRP(entry))
 @@ -513 +519,7 @@
-+#ifdef CONFIG_AC2100_SDK_HNAT
++#ifdef CONFIG_AC2100_HNAT_API
 +	if (!netif_running(dev) || !netif_carrier_ok(dev))
 +		goto ext_down;
 +	skb->dev = dev;
@@ -65,7 +65,7 @@ callbacks. On this board the RX callback runs before eth_type_trans().
 +	return true;
 +}
 +
-+#ifndef CONFIG_AC2100_SDK_HNAT
++#ifndef CONFIG_AC2100_HNAT_API
  static void pre_routing_print(struct sk_buff *skb, const struct net_device *in,
 @@ -1057 +1094,2 @@
 +#endif
@@ -90,7 +90,7 @@ callbacks. On this board the RX callback runs before eth_type_trans().
 +		entry.ipv6_5t_route.smac_hi = get_unaligned_be32(eth->h_source);
 +		entry.ipv6_5t_route.smac_lo = get_unaligned_be16(&eth->h_source[4]);
 @@ -1143 +1180,2 @@
-+#ifndef CONFIG_AC2100_SDK_HNAT
++#ifndef CONFIG_AC2100_HNAT_API
  static unsigned int skb_to_hnat_info(struct sk_buff *skb,
 @@ -2521 +2559,2 @@
  }

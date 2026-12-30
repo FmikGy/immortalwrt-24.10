@@ -1,20 +1,18 @@
 From: FmikGy <105961759+FmikGy@users.noreply.github.com>
-Subject: [PATCH] firewall4: run pre-apply hooks before changing the ruleset
+Subject: [PATCH] firewall4: run pre-apply hooks and restart atomically
 
-Run executable hooks from /etc/firewall4.d/pre before fw4 applies a new
-ruleset. Hooks receive "start" or "reload". A failed hook aborts the
-operation before state is deleted or nft is invoked.
-
-This is used by the AC2100 HNAT service to stop its offload engine before
-a firewall ruleset containing flowtables is applied.
+Invoke pre-apply hooks once under the fw4 lock, before changing live
+state. Restart keeps the start hook ABI and uses a fresh state file.
+Check and apply the same nft batch, replacing the table in one transaction
+so a failed hook or rejected batch cannot leave the router without fw4.
 
 ---
 --- a/root/sbin/fw4
 +++ b/root/sbin/fw4
-@@ -16,22 +16,39 @@
+@@ -16,21 +16,56 @@
  	exit 1
  }
- 
+
 +run_pre_hooks() {
 +	local hook
 +
@@ -24,13 +22,33 @@ a firewall ruleset containing flowtables is applied.
 +	done
 +}
 +
++restart() (
++	flock -x 1000 || die "Unable to lock the firewall."
++	dir=$(mktemp -d "$STATE.XXXXXX") || die "Unable to stage the firewall ruleset."
++	trap 'rm -f "$dir/rules" "$dir/state"; rmdir "$dir"' EXIT
++	trap 'exit 1' HUP INT TERM
++
++	# Keep the current state available until the new rules have committed.
++	ACTION=restart FW4_RESTART_STATE="$dir/state" utpl -S "$MAIN" > "$dir/rules" &&
++		[ -s "$dir/rules" ] && [ -s "$dir/state" ] ||
++		die "Unable to render the firewall ruleset."
++	nft $VERBOSE -c -f "$dir/rules" || die "The rendered ruleset contains errors, not doing firewall restart."
++
++	run_pre_hooks start
++	nft $VERBOSE -f "$dir/rules" || die "Unable to replace the firewall ruleset."
++	mv -f "$dir/state" "$STATE" || die "Unable to publish the new firewall state."
++	ACTION=includes utpl -S "$MAIN"
++) 1000>"$LOCK"
++
  start() {
 +	local action=${1:-start}
 +
  	{
- 		flock -x 1000
- 
+-		flock -x 1000
+-
 -		case "$1" in
++		flock -x 1000 || die "Unable to lock the firewall."
++
 +		case "$action" in
  			start)
  				[ -f $STATE ] && die "The fw4 firewall appears to be already loaded."
@@ -42,7 +60,7 @@ a firewall ruleset containing flowtables is applied.
 -				rm -f $STATE
  			;;
  		esac
- 
++
 +		# Hooks may need to stop another offload engine before this
 +		# ruleset is applied. Failure leaves the current ruleset intact.
 +		run_pre_hooks "$action"
@@ -51,7 +69,44 @@ a firewall ruleset containing flowtables is applied.
 +			# Delete state to force reloading ubus state
 +			rm -f $STATE
 +		fi
-+
+
  		ACTION=start \
  			utpl -S $MAIN | nft $VERBOSE -f $STDIN
- 
+@@ -111,3 +146 @@ restart)
+-		QUIET=1 print | nft ${VERBOSE} -c -f $STDIN || die "The rendered ruleset contains errors, not doing firewall restart."
+-		stop || rm -f $STATE
+-		start
++		restart
+--- a/root/usr/share/firewall4/main.uc
++++ b/root/usr/share/firewall4/main.uc
+@@ -138,2 +138,3 @@
+ switch (getenv("ACTION")) {
++case "restart":
+ case "start":
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -6,8 +6,13 @@
+ -%}
+
++{% if (getenv("ACTION") == "restart"): %}
++destroy table inet fw4
++table inet fw4
++{% else %}
+ table inet fw4
+ flush table inet fw4
+-{% if (fw4.check_flowtable()): %}
++{%   if (fw4.check_flowtable()): %}
+ delete flowtable inet fw4 ft
++{%   endif %}
+ {% endif %}
+ {% fw4.includes('ruleset-prepend') %}
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -5,5 +5,6 @@
+ const ubus = require("ubus");
+
+-const STATEFILE = "/var/run/fw4.state";
++const STATEFILE = getenv("ACTION") == "restart"
++	? getenv("FW4_RESTART_STATE") : "/var/run/fw4.state";
+
+ const PARSE_LIST   = 0x01;
