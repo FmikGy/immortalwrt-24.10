@@ -1,0 +1,15 @@
+{
+	"admin/network/ac2100-hnat": {
+		"title": "网络加速",
+		"order": 61,
+		"action": {
+			"type": "view",
+			"path": "ac2100-hnat"
+		},
+		"depends": {
+			"acl": [ "luci-app-ac2100-hnat" ],
+			"fs": { "/etc/init.d/ac2100-hnat": "executable" },
+			"uci": { "ac2100_hnat": true }
+		}
+	}
+}

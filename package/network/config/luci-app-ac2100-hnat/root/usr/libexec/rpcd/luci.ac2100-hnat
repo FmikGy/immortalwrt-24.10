@@ -1,0 +1,225 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+'use strict';
+
+import * as fs from 'fs';
+import { cursor } from 'uci';
+
+// Keep the methods narrow. No generic UCI, file or command access is needed.
+const methods = { status: {}, apply: { mode: '', fullcone: '', revision: '' } };
+const hnat = 'ac2100_hnat';
+const firewall = 'firewall';
+const service = '/etc/init.d/ac2100-hnat ';
+const control = '/sys/module/mtkhnat/parameters/enable';
+const counters = [
+	'entries', 'bound', 'bound_v4', 'bound_v6', 'bound_wifi', 'bound_apcli',
+	'ext_rx', 'ext_return', 'ext_tx', 'ext_drop', 'keepalive', 'flushed'
+];
+
+function enabled(value) {
+	return index(['1', 'true', 'on', 'yes'], value) >= 0;
+}
+
+function settings(c) {
+	let defaults = c.get_all(firewall, '@defaults[0]');
+	if (!defaults || c.get(hnat, 'main') != hnat)
+		return null;
+
+	let hw = enabled(c.get(hnat, 'main', 'enabled'));
+	let sw = enabled(defaults.flow_offloading);
+	let native = enabled(defaults.flow_offloading_hw);
+	let fullcone = enabled(defaults.fullcone);
+	return {
+		mode: hw ? 'hnat' : sw ? 'software' : 'off',
+		fullcone: fullcone ? '1' : '0',
+		native, conflict: hw && (sw || native),
+		revision: sprintf('%d%d%d%d', hw, sw, native, fullcone)
+	};
+}
+
+function requested() {
+	let value = trim(fs.readfile(control) ?? '');
+	return value == '1' ? true : value == '0' ? false : null;
+}
+
+// Keep 64-bit counters as decimal strings all the way to the browser.
+function driver() {
+	let data = { requested: requested(), ports: [], counters: {} };
+	let raw = fs.readfile('/sys/kernel/debug/ac2100_hnat/status');
+	if (!raw)
+		return data;
+
+	for (let line in split(raw, '\n')) {
+		let port = match(line, /^port (\d+) (\S+) (ap|apcli)$/);
+		if (port) {
+			push(data.ports, { name: port[2], role: port[3] });
+			continue;
+		}
+
+		let item = match(line, /^([a-z0-9_]+) (\d+)$/);
+		if (!item)
+			continue;
+		if (index(counters, item[1]) >= 0)
+			data.counters[item[1]] = item[2];
+		else if (index(['active', 'pending', 'registered', 'requested'], item[1]) >= 0)
+			data[item[1]] = item[2] == '1';
+	}
+	return data;
+}
+
+function flowtables(candidate) {
+	// A new include may claim a device needed by the old fw4 flowtable.
+	// Inspect the whole candidate batch before replacing the live flowtable.
+	let command = candidate
+		? "set -o pipefail; { /sbin/fw4 print && echo && echo 'list flowtables'; } 2>/dev/null | /usr/sbin/nft -j -c -f -"
+		: '/usr/sbin/nft -j list flowtables';
+	let fd = fs.popen(command + ' 2>/dev/null');
+	if (!fd)
+		return null;
+	let raw = fd.read('all');
+	if (fd.close() !== 0)
+		return null;
+
+	try {
+		let items = json(raw).nftables;
+		if (type(items) != 'array')
+			return null;
+		let tables = { fw4: false, other: false };
+		for (let item in items) {
+			let ft = item.flowtable;
+			if (!ft)
+				continue;
+			if (ft.family == 'inet' && ft.table == 'fw4' && ft.name == 'ft')
+				tables.fw4 = true;
+			else
+				tables.other = true;
+		}
+		return tables;
+	}
+	catch (e) {
+		return null;
+	}
+}
+
+function status() {
+	return { config: settings(cursor()), driver: driver(), tables: flowtables() };
+}
+
+function pending() {
+	// Never commit a CLI delta or overwrite a pending LuCI save/rollback.
+	for (let name in [firewall, hnat]) {
+		for (let path in fs.glob('/tmp/.uci/' + name, '/var/run/rpcd/uci-*/' + name,
+		                         '/var/run/rpcd/snapshot-files/' + name))
+			if (fs.stat(path)?.size)
+				return true;
+	}
+	return false;
+}
+
+function run(command) {
+	return system(command + ' >/dev/null 2>&1') === 0;
+}
+
+// Change only our own four options. Restore missing options by deleting them.
+function writeOptions(c, name, changes, restore) {
+	let section = name == hnat ? 'main' : c.get_first(name, 'defaults');
+	if (!section)
+		return false;
+
+	let dirty = false;
+	for (let key, pair in changes) {
+		let value = pair[restore ? 0 : 1];
+		let actual = c.get(name, section, key);
+		if (actual === value)
+			continue;
+		if (actual !== pair[restore ? 1 : 0])
+			return false;
+		if (!(value == null ? c.delete(name, section, key) : c.set(name, section, key, value)))
+			return false;
+		dirty = true;
+	}
+	return !dirty || c.commit(name);
+}
+
+function apply(args) {
+	if (index(['off', 'software', 'hnat'], args?.mode) < 0 ||
+	    index(['0', '1'], args?.fullcone) < 0 || type(args?.revision) != 'string')
+		return { error: 'invalid' };
+
+	let lock = fs.open('/var/run/ac2100-hnat-ui.lock', 'w');
+	if (!lock || !lock.lock('xn'))
+		return { error: 'busy' };
+	if (pending())
+		return { error: 'pending' };
+
+	let c = cursor(), before = settings(c);
+	if (!before)
+		return { error: 'config' };
+	if (before.revision !== args.revision)
+		return { error: 'stale' };
+
+	let defaults = c.get_all(firewall, '@defaults[0]');
+	let want = args.mode == 'hnat';
+	let fw = {
+		flow_offloading: [defaults.flow_offloading, args.mode == 'software' ? '1' : '0'],
+		flow_offloading_hw: [defaults.flow_offloading_hw, '0'],
+		fullcone: [defaults.fullcone, args.fullcone]
+	};
+	let hw = { enabled: [c.get(hnat, 'main', 'enabled'), want ? '1' : '0'] };
+	let was_on = requested() === true;
+	let reload = false, error;
+
+	// fw4 runs its own HNAT hooks under the firewall lock. Never take that
+	// lock here or enable HNAT until the new rules have been committed.
+	if (!want && !run(service + 'stop'))
+		return { error: 'stop' };
+	if (!writeOptions(c, firewall, fw, false) || !writeOptions(c, hnat, hw, false))
+		error = 'commit';
+	else if (want) {
+		let next = flowtables(true);
+		if (!next)
+			error = 'probe';
+		else if (next.fw4 || next.other)
+			error = 'conflict';
+	}
+	if (!error) {
+		reload = true;
+		if (!run('/sbin/fw4 reload'))
+			error = 'firewall';
+		else if (want) {
+			let tables = flowtables();
+			if (!tables)
+				error = 'probe';
+			else if (tables.fw4 || tables.other)
+				error = 'conflict';
+			else if (!run(service + 'start') || requested() !== true)
+				error = 'start';
+		}
+	}
+
+	if (!error)
+		return status();
+
+	// Restore the prior request, not merely the saved preference. A previous
+	// conflict can have left the preference enabled but the engine stopped.
+	let backup = cursor();
+	let restored = writeOptions(backup, hnat, hw, true);
+	restored = writeOptions(backup, firewall, fw, true) && restored;
+	if (reload && restored)
+		restored = run('/sbin/fw4 reload');
+	if (was_on && !requested())
+		restored = run(service + 'start') && requested() === true && restored;
+	else if (!was_on)
+		restored = run(service + 'stop') && restored;
+	return { error, restored };
+}
+
+if (ARGV[0] == 'list')
+	print(methods);
+else if (ARGV[0] == 'call' && ARGV[1] == 'status')
+	print(status());
+else if (ARGV[0] == 'call' && ARGV[1] == 'apply') {
+	let args;
+	try { args = json(fs.stdin.read('line')); } catch (e) {}
+	print(apply(args));
+}

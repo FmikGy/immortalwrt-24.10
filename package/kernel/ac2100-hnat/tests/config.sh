@@ -43,6 +43,20 @@ check() {
 	else
 		expect "$tmp/kernel" '# CONFIG_AC2100_SDK_HNAT is not set'
 	fi
+	case "$variant" in
+		vendor|redmi-vendor|vendor-auto|redmi-auto)
+			expect "$tmp/openwrt" 'CONFIG_PACKAGE_luci-app-ac2100-hnat=y'
+			;;
+		vendor-opt-out)
+			expect "$tmp/openwrt" '# CONFIG_PACKAGE_luci-app-ac2100-hnat is not set'
+			;;
+		*)
+			if grep -Fqx 'CONFIG_PACKAGE_luci-app-ac2100-hnat=y' "$tmp/openwrt"; then
+				echo "$variant unexpectedly installs the HNAT UI" >&2
+				exit 1
+			fi
+			;;
+	esac
 	echo "PASS $variant (kmod-ac2100-hnat=$pkg)"
 }
 
@@ -62,3 +76,12 @@ check vendor y "$vendor"
 sed 's/DEVICE_xiaomi_mi-router-ac2100/DEVICE_xiaomi_redmi-router-ac2100/' "$vendor" > "$tmp/redmi"
 check redmi-vendor y "$tmp/redmi"
 expect "$tmp/openwrt" 'CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_redmi-router-ac2100=y'
+
+# Existing vendor configurations predate the UI. Check its own Kconfig default
+# independently of the preset, including an explicit opt-out in menuconfig.
+sed '/CONFIG_PACKAGE_luci-app-ac2100-hnat/d' "$vendor" > "$tmp/auto"
+check vendor-auto y "$tmp/auto"
+sed '/CONFIG_PACKAGE_luci-app-ac2100-hnat/d' "$tmp/redmi" > "$tmp/redmi-auto"
+check redmi-auto y "$tmp/redmi-auto"
+{ cat "$tmp/auto"; echo '# CONFIG_PACKAGE_luci-app-ac2100-hnat is not set'; } > "$tmp/opt-out"
+check vendor-opt-out y "$tmp/opt-out"

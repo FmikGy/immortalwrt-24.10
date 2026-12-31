@@ -107,6 +107,16 @@ cc -std=c11 -Wall -Wextra -Werror \
 "$dest/btm-parse"
 # 在独立目录中使用镜像内的 UCI，检查首次配置和重复执行。
 ucode=(qemu-mipsel -L "$root" "$root/usr/bin/ucode" -L "$root/usr/lib/ucode/*.so")
+ui=package/network/config/luci-app-ac2100-hnat
+grep -Fx 'luci-app-ac2100-hnat - 1.0-r1' "$manifest"
+for name in usr/libexec/rpcd/luci.ac2100-hnat usr/share/luci/menu.d/luci-app-ac2100-hnat.json \
+	usr/share/rpcd/acl.d/luci-app-ac2100-hnat.json; do
+	cmp "$ui/root/$name" "$root/$name"
+done
+test -x "$root/usr/libexec/rpcd/luci.ac2100-hnat"
+cmp "$ui/htdocs/luci-static/resources/view/ac2100-hnat.js" "$root/www/luci-static/resources/view/ac2100-hnat.js"
+node --check "$root/www/luci-static/resources/view/ac2100-hnat.js"
+node "$ui/tests/rpc.js" "${ucode[@]}"
 initialize_wireless() {
 	"${ucode[@]}" "$root/usr/share/ac2100/defaults.uc" "$1"
 	"${ucode[@]}" "$pkg/tests/defaults.uc" "$1"

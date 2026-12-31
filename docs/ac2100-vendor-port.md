@@ -27,6 +27,7 @@ OpenWrt 内核补丁栈。
 - `ac2100-wifi`：netifd 无线驱动脚本、UCI 配置生成、状态后端和定制 LuCI
   无线页面。补丁以镜像根文件系统覆盖层方式安装，不修改上游 LuCI 源文件。
 - `ac2100-bndstrg`：802.11k/v 双频引导服务，依赖驱动返回的信号和终端状态。
+- `luci-app-ac2100-hnat` 提供 LuCI 网络加速页面和专用 rpcd 接口，随厂商预设安装。
 
 ## 构建
 
@@ -135,6 +136,40 @@ uci commit ac2100_hnat
 uci set ac2100_hnat.main.enabled=0
 uci commit ac2100_hnat
 /etc/init.d/ac2100-hnat stop
+```
+
+### LuCI 网络加速
+
+使用 `configs/ac2100-vendor.config` 编译会内置 `luci-app-ac2100-hnat`。小米和
+Redmi AC2100 的旧配置或自定义配置只要同时内置 `ac2100-wifi` 和
+`kmod-ac2100-hnat`，执行 `make defconfig` 时也会默认选中插件。可在
+`make menuconfig` 的 LuCI → Applications 中取消选择，明确关闭的设置会保留。
+
+在「网络 → 网络加速」选择「关闭」「软件流量卸载」或「硬件加速（MTK HNAT）」，
+点击「保存并应用」。安装插件不会自动开启 HNAT。该页面依赖本分支的
+`kmod-ac2100-hnat` 和配套 firewall4，原版内核不能通过单独安装插件启用 SDK HNAT。
+
+页面单独应用 `ac2100_hnat.main.enabled` 及防火墙默认段的 `flow_offloading`、
+`flow_offloading_hw`、`fullcone`。厂商预设将 PPE 留给 HNAT，因此三种模式都会
+关闭防火墙的原生硬件卸载。FullCone 选项只影响 IPv4，实际生效需要内核支持和
+相应区域的 NAT 规则。若防火墙或 HNAT 还有未应用的更改，请先应用或撤销。
+
+切换到 HNAT 时会预检候选规则，并在重载后再次检查实际流表。遇到冲突、
+重载或驱动启动失败时，插件会尝试恢复原配置和先前的启用状态。若页面提示
+无法确认恢复结果，请用 `ubus call luci.ac2100-hnat status` 和 `nft list flowtables`
+核对。只读用户可以查看状态，写入需要 `luci-app-ac2100-hnat` 的写权限。
+
+页面每 10 秒刷新运行状态，不会覆盖尚未提交的选择。「流表占用」是当前已绑定的
+条目数与总容量。IPv4、IPv6、无线及中继绑定次数和无线转发包数从驱动加载起
+累计，中继计入无线。统计需要挂载 debugfs，缺少统计时页面会提示。
+
+在仓库根目录运行以下测试。后端测试需要 Node.js 和带 fs、uci 模块的 ucode，
+界面测试还需要本地 LuCI feed、Playwright 和 Chromium。
+
+```sh
+app=package/network/config/luci-app-ac2100-hnat
+node "$app/tests/rpc.js" ucode
+AC2100_CHROMIUM=/usr/bin/chromium node "$app/tests/ui-browser.js"
 ```
 
 ## 许可与验证边界

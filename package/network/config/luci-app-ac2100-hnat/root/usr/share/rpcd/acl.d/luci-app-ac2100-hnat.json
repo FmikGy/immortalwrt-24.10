@@ -1,0 +1,11 @@
+{
+	"luci-app-ac2100-hnat": {
+		"description": "管理 AC2100 网络加速",
+		"read": {
+			"ubus": { "luci.ac2100-hnat": [ "status" ] }
+		},
+		"write": {
+			"ubus": { "luci.ac2100-hnat": [ "apply" ] }
+		}
+	}
+}
