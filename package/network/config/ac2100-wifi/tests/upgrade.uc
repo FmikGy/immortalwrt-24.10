@@ -13,6 +13,39 @@ let other = 'ac2100_' + kept, main = 'ac2100_ap' + kept;
 let channel = kept == '2g' ? '11' : '44';
 let password = 'Saved-password-2100';
 
+if (scenario == 'flags') {
+	if (ARGV[2] == 'prepare') {
+		assert(c.set('wireless', device, 'disabled', 'on'));
+		assert(c.set('wireless', other, 'disabled', 'no'));
+		assert(c.set('wireless', name, 'disabled', 'yes'));
+		assert(c.set('wireless', main, 'disabled', 'off'));
+		let guest = c.add('wireless', 'wifi-iface');
+		for (let k, v in { device, mode: 'ap', disabled: 'on', hidden: 'yes', isolate: 'true',
+		                   ieee80211k: 'no', bss_transition: 'off', ssid: 'yes' })
+			assert(c.set('wireless', guest, k, v));
+		for (let id in ['client', 'other']) {
+			assert(c.set('wireless', id, 'wifi-iface'));
+			assert(c.set('wireless', id, 'mode', 'sta'));
+			assert(c.set('wireless', id, 'device', id == 'client' ? other : 'radio0'));
+			assert(c.set('wireless', id, 'disabled', 'yes'));
+		}
+		assert(c.commit('wireless'));
+	}
+	else {
+		for (let id in [name, device, 'client'])
+			assert(c.get('wireless', id, 'disabled') === '1', id);
+		for (let id in [main, other])
+			assert(c.get('wireless', id, 'disabled') === '0', id);
+		assert(c.get('wireless', 'other', 'disabled') === 'yes');
+		assert(c.get('wireless', 'client', 'hidden') == null);
+		let guest;
+		c.foreach('wireless', 'wifi-iface', (v) => { if (v.ssid === 'yes') guest = v; });
+		assert(guest.disabled === '1' && guest.hidden === '1' && guest.isolate === '1');
+		assert(guest.ieee80211k === '0' && guest.bss_transition === '0');
+	}
+	exit(0);
+}
+
 // 两个完整主网络的布尔值迁移与手工输入越界场景。
 let overrides = {
 	'true': { bandsteering: 'true' }, yes: { bandsteering: 'yes' }, on: { bandsteering: 'on' },

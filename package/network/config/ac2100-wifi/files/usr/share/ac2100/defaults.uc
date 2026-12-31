@@ -117,6 +117,22 @@ for (let b in [low, high]) {
 		steering = false;
 }
 
+// 同时迁移主网络、附加网络和客户端，保留未设置的字段和其他驱动的配置。
+let devices = map(filter([low, high], (b) => b.radio.type == 'mtwifi'), (b) => b.device);
+c.foreach('wireless', 'wifi-iface', (vif) => {
+	let targets = type(vif.device) == 'array' ? vif.device : [vif.device];
+	for (let device in targets)
+		if (index(devices, device) < 0)
+			return;
+	let fields = {};
+	for (let key in ['disabled', 'hidden', 'isolate', 'ieee80211k', 'bss_transition']) {
+		let v = vif[key];
+		if (index(['true', 'yes', 'on', 'false', 'no', 'off'], v) >= 0)
+			fields[key] = enabled(v) ? '1' : '0';
+	}
+	configure(vif['.name'], 'wifi-iface', vif, fields);
+});
+
 for (let field in shared) {
 	let empty = field == 'ieee80211w' ? '0' : '';
 	if (sprintf('%J', low.ap[field] || empty) != sprintf('%J', high.ap[field] || empty))

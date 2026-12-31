@@ -13,6 +13,7 @@ class Field {
 		this.section = section;
 		this.type = type;
 		this.name = name;
+		this.option = name;
 		this.title = title;
 		this.description = description;
 		this.deps = [];
@@ -125,12 +126,21 @@ assert(rendered && typeof rendered.render === 'function', 'view was not returned
 	assert.equal(irq.ucisection, 'ac2100_5g');
 	assert.equal(irq.ucioption, 'irq_affinity');
 	const steering = byName.get('bandsteering');
+	const network = map.sections.find(s => s.kind === form.GridSection);
+	const disabled = network.fields.find(f => f.name === 'disabled');
+	assert.equal(disabled.enabled, '0');
+	assert.equal(disabled.disabled, '1');
+	assert.equal(disabled.default, '0');
+	assert.equal(disabled.rmempty, false);
 	for (const [value, expected] of [['true', '1'], ['on', '1'], ['yes', '1'], ['1', '1'],
 		['false', '0'], ['off', '0'], ['no', '0'], ['0', '0']]) {
 		wireless.ac2100_2g.bandsteering = '1';
 		wireless.ac2100_5g.bandsteering = value;
 		wireless.ac2100_5g.irq_affinity = value;
 		wireless.ac2100_5g.disabled = value;
+		wireless.ac2100_ap5g.disabled = value;
+		assert.equal(disabled.load('ac2100_ap5g'), expected);
+		assert.equal(disabled.textvalue('ac2100_ap5g'), expected === '1' ? '已停用' : '已启用');
 		assert.equal(steering.load(section.id), expected);
 		assert.equal(irq.load(section.id), expected);
 		assert.equal(byName.get('5g_disabled').load(section.id), expected);

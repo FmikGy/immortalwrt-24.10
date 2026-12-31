@@ -14,6 +14,10 @@ const applySettings = rpc.declare({
 	object: 'luci.ac2100-hnat', method: 'apply',
 	params: [ 'mode', 'fullcone', 'revision' ], raise: true, nobatch: true
 });
+const recoverSoftware = rpc.declare({
+	object: 'luci.ac2100-hnat', method: 'recover',
+	params: [ 'revision', 'flowtable' ], raise: true, nobatch: true
+});
 
 const errors = {
 	invalid: _('请选择有效的加速模式。'),
@@ -25,6 +29,7 @@ const errors = {
 	firewall: _('防火墙重载失败，请检查防火墙规则。'),
 	probe: _('无法检查 nftables 流表，未启用 HNAT。'),
 	conflict: _('检测到其他流表，请先关闭自定义流量卸载。'),
+	recovery: _('重建后未能确认软件卸载已恢复，请检查自定义脚本和防火墙日志。'),
 	start: _('无法启用 HNAT，请检查驱动和系统日志。'),
 	stop: _('无法停用 HNAT，已取消切换。')
 };
@@ -115,6 +120,9 @@ return view.extend({
 	},
 
 	update(data) {
+		this.repair.style.display = 'none';
+		this.repair.onclick = null;
+		this.details.textContent = '';
 		if (!data?.config || !data.driver) {
 			this.state.textContent = _('无法获取运行状态，稍后自动重试。');
 			dom.content(this.stats, []);
@@ -122,6 +130,13 @@ return view.extend({
 		}
 
 		this.state.textContent = running(data);
+		const names = data.tables?.names || [];
+		if (names.length)
+			this.details.textContent = _('自定义流表 %s').format(names.join('、'));
+		if (data.tables?.recovery && data.config.revision === this.revision && L.hasViewPermission()) {
+			this.repair.style.display = '';
+			this.repair.onclick = () => this.confirmRecovery(data.tables.recovery, names[0]);
+		}
 		this.warning.textContent = data.config.revision != this.revision
 			? errors.stale : data.config.conflict
 			? _('防火墙和 HNAT 同时配置了卸载，请选择一种模式并应用。')
@@ -141,8 +156,10 @@ return view.extend({
 		const s = map.section(form.NamedSection, 'main', 'main', _('基本设置'));
 		this.state = E('output', { 'aria-live': 'polite' });
 		this.warning = E('div', { 'class': 'cbi-value-description' });
+		this.details = E('div', { 'class': 'cbi-value-description', 'style': 'overflow-wrap:anywhere' });
+		this.repair = E('button', { 'type': 'button', 'class': 'cbi-button' }, _('恢复软件卸载…'));
 		const current = s.option(form.DummyValue, 'state', _('运行状态'));
-		current.renderWidget = () => E('div', {}, [ this.state, this.warning ]);
+		current.renderWidget = () => E('div', {}, [ this.state, this.warning, this.details, this.repair ]);
 
 		this.mode = s.option(form.ListValue, 'mode', _('加速模式'),
 			_('使用 HNAT 时会关闭防火墙的流量卸载。'));
@@ -174,30 +191,63 @@ return view.extend({
 		]);
 	},
 
-	async apply() {
+	confirmRecovery(flowtable, name) {
 		if (this.busy || !L.hasViewPermission())
 			return;
+		ui.showModal(_('恢复软件卸载'), [
+			E('p', {}, [ document.createTextNode(_('请先停用创建流表 %s 的自定义脚本。').format(name)) ]),
+			E('p', {}, _('继续将按已保存的配置重建 inet fw4 表，删除其中的自定义流表并清空动态集合。此操作可能影响现有连接。')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, _('取消')),
+				' ', E('button', { 'class': 'cbi-button cbi-button-negative', 'click': () => {
+					ui.hideModal();
+					return this.submit(() => recoverSoftware(this.revision, flowtable), true);
+				} }, _('确认重建'))
+			])
+		]);
+	},
+
+	apply() {
 		const mode = this.mode.formvalue('main'), fullcone = this.fullcone.formvalue('main');
+		return this.submit(() => applySettings(mode, fullcone, this.revision), false);
+	},
+
+	async submit(operation, recovering) {
+		if (this.busy || !L.hasViewPermission())
+			return;
 		this.busy = true;
 		this.generation++;
 		const inputs = this.form.querySelectorAll('select, input');
 		inputs.forEach(el => el.disabled = true);
 		this.reset.disabled = true;
+		this.repair.disabled = true;
 		try {
-			const result = await applySettings(mode, fullcone, this.revision);
+			const result = await operation();
 			if (result.error) {
 				let message = errors[result.error] || _('应用失败。');
+				if (result.conflicts?.length)
+					message += _('冲突流表 %s。').format(result.conflicts.join('、'));
+				if (result.pending && result.error !== 'pending')
+					message += errors.pending;
 				if (result.restored === true)
 					message += _('已恢复原设置。');
+				else if (result.config_restored && result.missing_fw4)
+					message += _('原配置已恢复，但软件卸载流表尚未恢复。');
+				else if (result.config_restored)
+					message += _('原配置已恢复，加速状态尚未确认。请核对运行状态。');
 				else if (result.restored === false)
-					message += _('未能确认恢复结果，请检查防火墙和 HNAT 状态。');
-				ui.addNotification(null, E('p', {}, [ message ]), 'error');
+					message += _('原配置未完整恢复，请检查防火墙和 HNAT 设置。');
+				ui.addNotification(null, E('p', {}, [ document.createTextNode(message) ]), 'error');
 				this.update(await L.resolveDefault(getStatus(), null));
 				return;
 			}
 			this.revision = result.config.revision;
 			this.update(result);
-			ui.addNotification(null, E('p', {}, _('网络加速设置已应用。')), 'info');
+			if (recovering) {
+				this.mode.getUIElement('main').setValue(result.config.mode);
+				this.fullcone.getUIElement('main').setValue(result.config.fullcone);
+			}
+			ui.addNotification(null, E('p', {}, recovering ? _('软件流量卸载已恢复。') : _('网络加速设置已应用。')), 'info');
 		}
 		catch (e) {
 			ui.addNotification(null, E('p', {}, _('未收到应用结果，请刷新页面核对。')), 'error');
@@ -206,6 +256,7 @@ return view.extend({
 			this.busy = false;
 			inputs.forEach(el => el.disabled = false);
 			this.reset.disabled = false;
+			this.repair.disabled = false;
 		}
 	},
 

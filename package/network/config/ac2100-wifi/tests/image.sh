@@ -4,19 +4,40 @@
 set -euo pipefail
 export LC_ALL=C
 out=${1:-$PWD/bin/targets/ramips/mt7621}
+shopt -s nullglob
+if (( $# < 2 )); then
+	found=0
+	for board in xiaomi_mi-router-ac2100 xiaomi_redmi-router-ac2100; do
+		images=("$out"/*-"$board"-squashfs-sysupgrade.bin)
+		(( ${#images[@]} )) || continue
+		bash "$0" "$out" "$board"
+		found=1
+	done
+	(( found )) || { echo "未找到 AC2100 升级镜像 $out" >&2; exit 1; }
+	exit 0
+fi
+board=$2
+case "$board" in
+	xiaomi_mi-router-ac2100|xiaomi_redmi-router-ac2100) ;;
+	*) echo "不支持的设备 $board" >&2; exit 1 ;;
+esac
+images=("$out"/*-"$board"-squashfs-sysupgrade.bin)
+shopt -u nullglob
+if (( ${#images[@]} != 1 )); then
+	echo "$board 应只有一个升级镜像，实际找到 ${#images[@]} 个" >&2
+	exit 1
+fi
+image=${images[0]}
+test -s "$image"
+manifest=${image%-squashfs-sysupgrade.bin}.manifest
+test -s "$manifest"
 tools=$PWD/staging_dir/host/bin
 mkdir -p "$PWD/build_dir/ac2100"
 dest=$(mktemp -d "$PWD/build_dir/ac2100/verify.XXXXXX")
 export TMPDIR="$dest"
 root=$dest/rootfs
 pkg=package/network/config/ac2100-wifi
-images=("$out"/*xiaomi_mi-router-ac2100-squashfs-sysupgrade.bin)
-test "${#images[@]}" -eq 1
-image=${images[0]}
-test -s "$image"
-manifest=${image%-squashfs-sysupgrade.bin}.manifest
-test -s "$manifest"
-echo "$dest"
+echo "$board $dest"
 (cd "$out" && sha256sum --check --quiet sha256sums)
 linux_dirs=(build_dir/target-mipsel*/linux-ramips_mt7621)
 test "${#linux_dirs[@]}" -eq 1
@@ -27,7 +48,9 @@ test -n "$kernel_abi"
 kernel_version=${kernel_abi%%~*}
 kernel_build="$linux_dir/linux-$kernel_version"
 kernel_config="$kernel_build/.config"
-dtb="$linux_dir/image-mt7621_xiaomi_mi-router-ac2100.dtb"
+dtb="$linux_dir/image-mt7621_$board.dtb"
+compatible=$(fdtget "$dtb" / compatible)
+test "${compatible%% *}" = "${board/_/,}"
 fe=/ethernet@1e100000
 test "$(fdtget "$dtb" /hnat compatible)" = mediatek,mtk-hnat_v1
 test "$(fdtget "$dtb" /hnat mediatek,eth)" = "$(fdtget "$dtb" "$fe" phandle)"
@@ -46,15 +69,17 @@ for flag in AC2100_HNAT_API AC2100_SDK_HNAT NETFILTER_EGRESS NETFILTER_FAMILY_BR
 	grep -Fx "CONFIG_$flag=y" "$kernel_config"
 done
 "$tools/fwtool" -i "$dest/metadata.json" "$image"
-node "$pkg/tests/metadata.js" "$dest/metadata.json"
+node "$pkg/tests/metadata.js" "$dest/metadata.json" "$board"
 tar -xf "$image" -C "$dest"
 sysupgrade=("$dest"/sysupgrade-*)
 test "${#sysupgrade[@]}" -eq 1
+test "${sysupgrade[0]}" = "$dest/sysupgrade-$board"
+grep -Fxq "BOARD=$board" "${sysupgrade[0]}/CONTROL"
 kernel="${sysupgrade[0]}/kernel"
 fs="${sysupgrade[0]}/root"
 test -s "$kernel"
 test -s "$fs"
-cmp "$kernel" "$out"/*xiaomi_mi-router-ac2100*squashfs-kernel1.bin
+cmp "$kernel" "${image%-sysupgrade.bin}-kernel1.bin"
 test "$(stat -c %s "$kernel")" -le $((4096*1024))
 test "$(stat -c %s "$fs")" -le $((120320*1024))
 stat -c '%n %s' "$kernel" "$fs"
@@ -64,6 +89,9 @@ test ! -e "$root/etc/config/wireless"
 test "$(find "$root/etc/wireless" -type f -printf '%P\n')" = l1profile.dat
 test "$(readlink "$root/etc/wireless/mt7615")" = /var/run/ac2100
 test -x "$root/lib/netifd/wireless/mtwifi.sh"
+grep -Fx 'netifd - 2025.05.23~7901e66c-r2' "$manifest"
+grep -aFq 'ac2100_2g' "$root/sbin/netifd"
+grep -aFq 'ac2100_5g' "$root/sbin/netifd"
 test -x "$root/usr/sbin/iwpriv"
 test -s "$root/usr/lib/ucode/digest.so"
 qemu-mipsel -L "$root" -0 ash "$root/bin/busybox" -n "$root/lib/netifd/wireless/mtwifi.sh"
@@ -108,7 +136,7 @@ cc -std=c11 -Wall -Wextra -Werror \
 # 在独立目录中使用镜像内的 UCI，检查首次配置和重复执行。
 ucode=(qemu-mipsel -L "$root" "$root/usr/bin/ucode" -L "$root/usr/lib/ucode/*.so")
 ui=package/network/config/luci-app-ac2100-hnat
-grep -Fx 'luci-app-ac2100-hnat - 1.0-r1' "$manifest"
+grep -Fx 'luci-app-ac2100-hnat - 1.0-r2' "$manifest"
 for name in usr/libexec/rpcd/luci.ac2100-hnat usr/share/luci/menu.d/luci-app-ac2100-hnat.json \
 	usr/share/rpcd/acl.d/luci-app-ac2100-hnat.json; do
 	cmp "$ui/root/$name" "$root/$name"
@@ -185,7 +213,7 @@ for hook in register unregister rx tx flush; do
 	done
 done
 # 核对无线驱动、双频引导和硬件转发模块的版本。
-for spec in 'ac2100-wifi - 1.0-r10' \
+for spec in 'ac2100-wifi - 1.0-r11' \
 	'ac2100-bndstrg - 3.1.3-r3' "kmod-ac2100-hnat - $kernel_version.5.10.109-r5" \
 	"kmod-ac2100-mt7603e - $kernel_version.4.1.2.0-r7" "kmod-ac2100-mt7615d - $kernel_version.5.1.0.0-r4"; do
 	grep -Fx "$spec" "$manifest"

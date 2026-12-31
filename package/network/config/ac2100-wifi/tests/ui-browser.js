@@ -3,7 +3,7 @@
 
 /*
  * Load the real 24.10 LuCI form implementation and the custom wireless view in
- * headless Chromium, using small in-memory RPC/UCI/UI stubs. This test is
+ * headless Chromium, using the real UCI and UI modules with in-memory RPC data. This test is
  * intentionally separate from image.sh because Playwright is a developer-only
  * dependency. Run with:
  *   NODE_PATH=/path/to/playwright/node_modules node tests/ui-browser.js
@@ -23,37 +23,23 @@ assert(existsSync(resources), 'LuCI resources not found; run feeds install first
 
 const customView = readFileSync(resolve(__dirname, '../wireless.js'));
 
-const uciStub = String.raw`'use strict';
-'require baseclass';
-const data = {
-	ac2100_2g: { '.type': 'wifi-device', type: 'mtwifi', band: '2g', disabled: 'false', bandsteering: 'yes' },
-	ac2100_5g: { '.type': 'wifi-device', type: 'mtwifi', band: '5g', disabled: '0', bandsteering: 'on', irq_affinity: 'true' },
-	ac2100_ap2g: { '.type': 'wifi-iface', device: 'ac2100_2g', mode: 'ap' },
-	ac2100_ap5g: { '.type': 'wifi-iface', device: 'ac2100_5g', mode: 'ap' }
-};
-return baseclass.extend({
-	load() { return Promise.resolve(); },
-	loadPackage() { return Promise.resolve(); },
-	get(config, section, option) {
-		const value = data[section] || {};
-		return option == null ? value : value[option];
-	},
-	sections(config, type) {
-		if (config === 'network')
-			return [ { '.name': 'lan' }, { '.name': 'wan' } ];
-		return Object.entries(data).filter(([, v]) => v['.type'] === type)
-			.map(([name, v]) => Object.assign({ '.name': name }, v));
-	},
-	set() { return true; },
-	unset() { return true; },
-	commit() { return true; },
-	save() { return true; }
-});`;
-
 const rpcStub = String.raw`'use strict';
 'require baseclass';
 return baseclass.extend({
-	declare() { return async () => ({}); },
+	declare(spec) {
+		return async (config, section, values) => {
+			if (spec.object !== 'uci') return {};
+			const data = window.db[config] || {};
+			switch (spec.method) {
+			case 'get': return structuredClone(data);
+			case 'set': Object.assign(data[section], values); break;
+			case 'delete':
+				for (const field of values) delete data[section][field];
+				break;
+			}
+			return {};
+		};
+	},
 	setBaseURL() {},
 	addInterceptor() {},
 	removeInterceptor() {}
@@ -66,23 +52,8 @@ return baseclass.extend({
 	exec() { return Promise.resolve({ code: 1, stdout: '{}' }); }
 });`;
 
-const uiStub = String.raw`'use strict';
-'require baseclass';
-const Widget = baseclass.extend({});
-return baseclass.extend({
-	AbstractElement: Widget,
-	AbstractValue: Widget,
-	Textfield: Widget, Textarea: Widget, Dropdown: Widget, Select: Widget,
-	Combobox: Widget, Checkbox: Widget, Hiddenfield: Widget, FileUpload: Widget,
-	RangeSlider: Widget, DynamicList: Widget, Table: Widget,
-	showIndicator() {}, hideIndicator() {}, addNotification() {},
-	createHandlerFn(fn, name, ...args) { return fn[name].bind(fn, ...args); },
-	addValidator() {}, showModal() {}, hideModal() {},
-	tabs: { initTabGroup() {}, updateTabs() {} }
-});`;
-
 const harness = String.raw`<!doctype html>
-<html><head><meta charset="utf-8"></head><body><div id="main"></div>
+<html><head><meta charset="utf-8"></head><body><div id="maincontent"><div id="view"></div></div>
 <script src="/luci-static/resources/luci.js"></script>
 <script src="/luci-static/resources/cbi.js"></script>
 <script src="/harness.js"></script>
@@ -94,7 +65,25 @@ window.cbi_update_table = () => {};
 LuCI.prototype.probeRPCBaseURL = () => Promise.resolve('/ubus');
 LuCI.prototype.probeSystemFeatures = () => Promise.resolve({});
 LuCI.prototype.probePreloadClasses = () => Promise.resolve([]);
-LuCI.prototype.initDOM = function() {};
+window.db = { wireless: {}, network: { lan: { '.name': 'lan', '.type': 'interface', '.index': 0 } } };
+let n = 0;
+for (const band of ['2g', '5g']) {
+	const radio = 'ac2100_' + band, ap = 'ac2100_ap' + band, low = band === '2g';
+	db.wireless[radio] = {
+		'.name': radio, '.type': 'wifi-device', '.index': n++, type: 'mtwifi', band, country: 'CN',
+		channel: low ? '6' : '36', htmode: low ? 'HT20' : 'VHT80', disabled: low ? 'false' : '0',
+		bandsteering: low ? 'yes' : 'on', irq_affinity: 'true'
+	};
+	db.wireless[ap] = {
+		'.name': ap, '.type': 'wifi-iface', '.index': n++, device: radio, mode: 'ap',
+		ssid: 'Home_' + band, network: 'lan', encryption: 'psk2', key: 'test-password'
+	};
+}
+db.wireless.ac2100_ap5g.disabled = 'yes';
+LuCI.prototype.initDOM = function() {
+	L.loaded = true;
+	document.dispatchEvent(new CustomEvent('luci-loaded'));
+};
 window.L = new LuCI({
 	base_url: '/luci-static/resources',
 	resource: '/luci-static/resources',
@@ -112,13 +101,9 @@ window.L = new LuCI({
 window.E = (...args) => L.dom.create(...args);
 (async () => {
 	try {
-		const form = await L.require('form');
-		form.Map.prototype.render = async function() {
-			window.__formMap = this;
-			return E('div');
-		};
-		const view = await L.require('view.network.wireless');
-		await view.render();
+		const poll = await L.require('poll');
+		poll.add = () => {};
+		await L.require('view.network.wireless');
 		window.__done = true;
 	}
 	catch (e) {
@@ -128,10 +113,8 @@ window.E = (...args) => L.dom.create(...args);
 })();`;
 
 const overrides = {
-	'uci.js': uciStub,
 	'rpc.js': rpcStub,
 	'fs.js': fsStub,
-	'ui.js': uiStub,
 	'view/network/wireless.js': customView
 };
 
@@ -198,11 +181,13 @@ const server = http.createServer((req, res) => {
 		console.error('browser errors:', errors);
 		throw e;
 	}
+	await page.locator('#view .cbi-map').waitFor();
 	const state = await page.evaluate(async () => {
 		if (window.__error)
 			return { error: window.__error };
 		const form = await L.require('form');
-		const map = window.__formMap;
+		const dom = await L.require('dom');
+		const map = dom.findClassInstance(document.querySelector('#view .cbi-map'));
 		const section = map.children.find(s => s instanceof form.NamedSection);
 		const fields = section.children.filter(f => f.option != null);
 		const domIds = new Set(fields.map(f => f.cbid(section.section)));
@@ -222,6 +207,18 @@ const server = http.createServer((req, res) => {
 				result.missing = (result.missing || []).concat(domIds.has(dep) ? [] : [field.option + ' -> ' + dep]);
 		return result;
 	});
+	assert.match(await page.locator('#view').innerText(), /已停用/);
+	assert.equal(await page.locator('#view .cbi-button-remove').count(), 0);
+	await page.locator('#view button').filter({ hasText: 'Edit' }).nth(1).click();
+	const toggle = page.locator('.modal input[data-widget-id$=".ac2100_ap5g.disabled"]');
+	assert(!await toggle.isChecked());
+	await toggle.evaluate(el => el.click());
+	await page.locator('.modal button').filter({ hasText: 'Save' }).first().click();
+	await page.waitForFunction(() => db.wireless.ac2100_ap5g.disabled === '0', null, { timeout: 5000 });
+	const saved = await page.evaluate(() => db.wireless);
+	assert.equal(saved.ac2100_ap2g.ssid, 'Home_5g');
+	assert.equal(saved.ac2100_5g.bandsteering, '1');
+	assert.equal(saved.ac2100_5g.disabled, '0');
 	await browser.close();
 	server.close();
 	assert(!state.error, state.error);
@@ -241,7 +238,7 @@ const server = http.createServer((req, res) => {
 	assert.deepEqual(state.deps['5g_channel'], ['cbid.wireless.ac2100_2g.5g_disabled']);
 	assert.deepEqual(state.deps['5g_htmode'], ['cbid.wireless.ac2100_2g.5g_disabled']);
 	assert.deepEqual(state.deps['steer_rssi_5g'], ['cbid.wireless.ac2100_2g.bandsteering']);
-	console.log('browser UI dependency tests passed');
+	console.log('browser UI dependencies, disabled main AP edit and steering sync passed');
 })().catch(err => {
 	server.close();
 	console.error(err);

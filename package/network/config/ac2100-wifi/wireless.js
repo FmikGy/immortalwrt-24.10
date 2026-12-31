@@ -216,6 +216,13 @@ function addNetworks(map, radios, bands) {
 	o.value('psk2', 'WPA2-PSK (AES)');
 	o.value('none', _('开放网络'));
 	o.rmempty = false;
+	o = section.option(form.Flag, 'disabled', _('启用网络'));
+	o.enabled = '0';
+	o.disabled = '1';
+	o.default = '0';
+	o.rmempty = false;
+	o.load = loadFlag;
+	o.textvalue = id => enabled(uci.get('wireless', id, 'disabled')) ? _('已停用') : _('已启用');
 	o = section.option(form.Value, 'key', _('无线密码'));
 	o.depends('encryption', 'psk2');
 	o.password = true;

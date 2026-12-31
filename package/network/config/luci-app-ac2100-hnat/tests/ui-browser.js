@@ -60,10 +60,20 @@ return baseclass.extend({
 		if (spec.object !== 'luci.ac2100-hnat') return {};
 		if (spec.method === 'apply') {
 			window.calls.push(args);
+			if (window.failure === 'dynamic') {
+				sample.tables = { fw4: false, other: true, names: ['inet fw4 dynamic_extra'],
+					recovery: 'inet fw4 dynamic_extra#42' };
+				return { error: 'conflict', restored: false, config_restored: true, missing_fw4: true,
+					conflicts: sample.tables.names };
+			}
 			if (window.failure) return {error: window.failure, restored: true};
 			sample.config = { mode: args[0], fullcone: args[1], revision: '0100' };
 			sample.driver.active = sample.driver.requested = false;
 			sample.tables.fw4 = true;
+		}
+		if (spec.method === 'recover') {
+			window.calls.push([spec.method, ...args]);
+			sample.tables = { fw4: true, other: false, names: [] };
 		}
 		if (window.disconnected) throw new Error('unavailable');
 		return structuredClone(sample);
@@ -134,6 +144,24 @@ async function main() {
 		assert.deepEqual(await page.evaluate(() => calls[1]), ['hnat', '0', '0100']);
 		assert.match(await page.locator('body').innerText(), /已恢复原设置/);
 		assert.equal(await mode.inputValue(), 'hnat');
+		await page.evaluate(() => { window.failure = 'dynamic'; });
+		await button.click();
+		const recover = page.getByRole('button', {name: '恢复软件卸载…'});
+		await recover.waitFor();
+		assert.match(await page.locator('body').innerText(), /原配置已恢复，但软件卸载流表尚未恢复/);
+		assert.match(await body(), /inet fw4 dynamic_extra/);
+		await recover.click();
+		assert.match(await page.locator('.modal').innerText(), /清空动态集合/);
+		await page.getByRole('button', {name: '取消'}).click();
+		assert.equal(await page.evaluate(() => calls.length), 3);
+		await recover.click();
+		await page.getByRole('button', {name: '确认重建'}).click();
+		await page.waitForFunction(() => window.calls.length === 4);
+		assert.deepEqual(await page.evaluate(() => calls[3]), ['recover', '0100', 'inet fw4 dynamic_extra#42']);
+		assert.match(await body(), /软件流量卸载运行中/);
+		assert.equal(await mode.inputValue(), 'software');
+		assert(await recover.isHidden());
+		assert.match(await page.locator('body').innerText(), /软件流量卸载已恢复/);
 		await page.evaluate(async () => {
 			sample.driver = { requested: false, ports: [], counters: {} };
 			sample.config.revision = '0000';
@@ -148,6 +176,11 @@ async function main() {
 		assert(await mode.isDisabled() && await fullcone.isDisabled());
 		assert.match(await body(), /未检测到 FullCone/);
 		assert.equal(await button.count(), 0);
+		await page.evaluate(async () => {
+			sample.tables = { fw4: false, other: true, names: ['inet fw4 extra'], recovery: 'inet fw4 extra#5' };
+			await refresh();
+		});
+		assert(await recover.isHidden());
 		assert.deepEqual(errors, []);
 		console.log('PASS LuCI 24.10 native widgets, 1120/390/320 px, live status, 64-bit values, edit preservation, apply, rollback, stale config, offline and read-only');
 	}

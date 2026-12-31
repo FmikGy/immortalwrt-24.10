@@ -6,7 +6,11 @@ import * as fs from 'fs';
 import { cursor } from 'uci';
 
 // Keep the methods narrow. No generic UCI, file or command access is needed.
-const methods = { status: {}, apply: { mode: '', fullcone: '', revision: '' } };
+const methods = {
+	status: {},
+	apply: { mode: '', fullcone: '', revision: '' },
+	recover: { revision: '', flowtable: '' }
+};
 const hnat = 'ac2100_hnat';
 const firewall = 'firewall';
 const service = '/etc/init.d/ac2100-hnat ';
@@ -20,7 +24,16 @@ function enabled(value) {
 	return index(['1', 'true', 'on', 'yes'], value) >= 0;
 }
 
+// With this libuci, a private savedir still imports /tmp/.uci. Loading by
+// absolute path disables delta merging on both load and commit.
+function persisted() {
+	let c = cursor();
+	return c.load('/etc/config/firewall') && c.load('/etc/config/ac2100_hnat') ? c : null;
+}
+
 function settings(c) {
+	if (!c)
+		return null;
 	let defaults = c.get_all(firewall, '@defaults[0]');
 	if (!defaults || c.get(hnat, 'main') != hnat)
 		return null;
@@ -84,16 +97,28 @@ function flowtables(candidate) {
 		let items = json(raw).nftables;
 		if (type(items) != 'array')
 			return null;
-		let tables = { fw4: false, other: false };
+		let tables = { fw4: false, other: false, names: [], entries: [] };
 		for (let item in items) {
 			let ft = item.flowtable;
 			if (!ft)
 				continue;
-			if (ft.family == 'inet' && ft.table == 'fw4' && ft.name == 'ft')
+			let local = ft.family == 'inet' && ft.table == 'fw4';
+			let name = join(' ', [ft.family, ft.table, ft.name]);
+			// Handles may change across reloads. Compare the actual bindings.
+			let devices = type(ft.dev) == 'array' ? sort(ft.dev) : ft.dev;
+			push(tables.entries, sprintf('%J', [name, ft.hook, ft.prio, devices]));
+			if (local && ft.name == 'ft')
 				tables.fw4 = true;
-			else
+			else {
 				tables.other = true;
+				push(tables.names, name);
+				if (local && type(ft.handle) == 'int')
+					tables.recovery = name + '#' + ft.handle;
+			}
 		}
+		sort(tables.entries);
+		if (tables.fw4 || length(tables.names) != 1)
+			delete tables.recovery;
 		return tables;
 	}
 	catch (e) {
@@ -102,12 +127,20 @@ function flowtables(candidate) {
 }
 
 function status() {
-	return { config: settings(cursor()), driver: driver(), tables: flowtables() };
+	let config = settings(persisted()), d = driver(), tables = flowtables();
+	if (tables) {
+		delete tables.entries;
+		if (config?.mode != 'software' || d.requested !== false || d.active || d.pending)
+			delete tables.recovery;
+	}
+	return { config, driver: d, tables };
 }
 
 function pending() {
 	// Never commit a CLI delta or overwrite a pending LuCI save/rollback.
 	for (let name in [firewall, hnat]) {
+		if (fs.stat('/var/run/uci/' + name))
+			return true;
 		for (let path in fs.glob('/tmp/.uci/' + name, '/var/run/rpcd/uci-*/' + name,
 		                         '/var/run/rpcd/snapshot-files/' + name))
 			if (fs.stat(path)?.size)
@@ -121,24 +154,54 @@ function run(command) {
 }
 
 // Change only our own four options. Restore missing options by deleting them.
-function writeOptions(c, name, changes, restore) {
+function writeOptions(name, changes, restore) {
+	let path = '/etc/config/' + name;
+	let snapshot = fs.readfile(path);
+	let c = cursor();
+	if (!snapshot || !c.load(path))
+		return false;
 	let section = name == hnat ? 'main' : c.get_first(name, 'defaults');
-	if (!section)
+	if (!section || (name == hnat && c.get(name, section) != hnat))
 		return false;
 
-	let dirty = false;
+	let dirty = false, conflict = false;
 	for (let key, pair in changes) {
 		let value = pair[restore ? 0 : 1];
 		let actual = c.get(name, section, key);
-		if (actual === value)
+		if (actual === value && (restore || pair[0] === pair[1]))
 			continue;
-		if (actual !== pair[restore ? 1 : 0])
-			return false;
+		if (actual !== pair[restore ? 1 : 0]) {
+			if (!restore)
+				return false;
+			// A concurrent commit owns this key. Restore the rest of ours.
+			conflict = true;
+			continue;
+		}
 		if (!(value == null ? c.delete(name, section, key) : c.set(name, section, key, value)))
 			return false;
 		dirty = true;
 	}
-	return !dirty || c.commit(name);
+	if ((!restore && pending()) || snapshot !== fs.readfile(path))
+		return false;
+	return (!dirty || c.commit(name)) && !conflict;
+}
+
+// Only an explicit confirmation for the same single custom flowtable may
+// rebuild inet fw4. Ordinary apply/rollback always uses reload, preserving sets.
+function recover(args) {
+	let before = status();
+	if (!before.tables?.recovery || args?.flowtable !== before.tables.recovery ||
+	    args?.revision !== before.config.revision)
+		return { error: 'stale' };
+	if (pending())
+		return { error: 'pending' };
+	if (!run('/sbin/fw4 restart'))
+		return { error: 'firewall' };
+	let result = status();
+	if (pending() || result.config?.revision !== args.revision || !result.tables?.fw4 ||
+	    result.tables.other || result.driver.requested !== false || result.driver.active || result.driver.pending)
+		return { error: 'recovery' };
+	return result;
 }
 
 function apply(args) {
@@ -146,13 +209,7 @@ function apply(args) {
 	    index(['0', '1'], args?.fullcone) < 0 || type(args?.revision) != 'string')
 		return { error: 'invalid' };
 
-	let lock = fs.open('/var/run/ac2100-hnat-ui.lock', 'w');
-	if (!lock || !lock.lock('xn'))
-		return { error: 'busy' };
-	if (pending())
-		return { error: 'pending' };
-
-	let c = cursor(), before = settings(c);
+	let c = persisted(), before = settings(c);
 	if (!before)
 		return { error: 'config' };
 	if (before.revision !== args.revision)
@@ -166,60 +223,106 @@ function apply(args) {
 		fullcone: [defaults.fullcone, args.fullcone]
 	};
 	let hw = { enabled: [c.get(hnat, 'main', 'enabled'), want ? '1' : '0'] };
-	let was_on = requested() === true;
-	let reload = false, error;
+	let target = hw.enabled[1] + fw.flow_offloading[1] + '0' + args.fullcone;
+	let prior = flowtables(), previous = requested();
+	if (want && !prior)
+		return { error: 'probe' };
+	let reload = false, error, conflicts;
+
+	function checkTables(tables) {
+		if (!tables)
+			return 'probe';
+		if (!tables.fw4 && !tables.other)
+			return null;
+		conflicts = tables.names;
+		if (tables.fw4)
+			push(conflicts, 'inet fw4 ft');
+		return 'conflict';
+	}
+
+	function checkConfig(config) {
+		if (pending())
+			return 'pending';
+		return config?.revision === target ? null : 'stale';
+	}
 
 	// fw4 runs its own HNAT hooks under the firewall lock. Never take that
 	// lock here or enable HNAT until the new rules have been committed.
 	if (!want && !run(service + 'stop'))
 		return { error: 'stop' };
-	if (!writeOptions(c, firewall, fw, false) || !writeOptions(c, hnat, hw, false))
-		error = 'commit';
-	else if (want) {
-		let next = flowtables(true);
-		if (!next)
-			error = 'probe';
-		else if (next.fw4 || next.other)
-			error = 'conflict';
-	}
+	let wrote_fw = writeOptions(firewall, fw, false);
+	let wrote_hw = wrote_fw && writeOptions(hnat, hw, false);
+	if (!wrote_hw)
+		error = pending() ? 'pending' : 'commit';
+	else if (want)
+		error = checkTables(flowtables(true));
+	if (!error)
+		error = checkConfig(settings(persisted()));
 	if (!error) {
 		reload = true;
 		if (!run('/sbin/fw4 reload'))
 			error = 'firewall';
 		else if (want) {
-			let tables = flowtables();
-			if (!tables)
-				error = 'probe';
-			else if (tables.fw4 || tables.other)
-				error = 'conflict';
-			else if (!run(service + 'start') || requested() !== true)
+			error = checkTables(flowtables()) || checkConfig(settings(persisted()));
+			if (!error && (!run(service + 'start') || requested() !== true))
 				error = 'start';
 		}
 	}
 
-	if (!error)
-		return status();
+	if (!error) {
+		let current = status();
+		error = checkConfig(current.config) || (want ? checkTables(current.tables) : null);
+		if (!error)
+			return current;
+	}
 
 	// Restore the prior request, not merely the saved preference. A previous
 	// conflict can have left the preference enabled but the engine stopped.
-	let backup = cursor();
-	let restored = writeOptions(backup, hnat, hw, true);
-	restored = writeOptions(backup, firewall, fw, true) && restored;
-	if (reload && restored)
-		restored = run('/sbin/fw4 reload');
-	if (was_on && !requested())
-		restored = run(service + 'start') && requested() === true && restored;
-	else if (!was_on)
-		restored = run(service + 'stop') && restored;
-	return { error, restored };
+	let saved = !wrote_hw || writeOptions(hnat, hw, true);
+	if (wrote_fw)
+		saved = writeOptions(firewall, fw, true) && saved;
+	saved = saved && settings(persisted())?.revision === before.revision;
+	// fw4 and the service also read CLI deltas. Do not apply someone else's
+	// unfinished edits or restart an engine against an unverified ruleset.
+	let ok = saved && !pending();
+	if (ok && reload)
+		ok = run('/sbin/fw4 reload');
+	if (previous === true && requested() !== true) {
+		if (ok && !pending())
+			ok = run(service + 'start');
+	}
+	else if (previous !== true && requested() === true)
+		ok = run(service + 'stop') && ok;
+
+	let live = flowtables(), staged = pending();
+	saved = saved && settings(persisted())?.revision === before.revision;
+	let restored = ok && saved && !staged && requested() === previous &&
+		prior != null && live != null && sprintf('%J', live.entries) == sprintf('%J', prior.entries);
+	let result = { error, restored, config_restored: saved };
+	if (prior?.fw4 && live && !live.fw4)
+		result.missing_fw4 = true;
+	if (staged)
+		result.pending = true;
+	if (length(conflicts))
+		result.conflicts = conflicts;
+	return result;
+}
+
+function change(method, args) {
+	let lock = fs.open('/var/run/ac2100-hnat-ui.lock', 'w');
+	if (!lock || !lock.lock('xn'))
+		return { error: 'busy' };
+	if (pending())
+		return { error: 'pending' };
+	return method == 'recover' ? recover(args) : apply(args);
 }
 
 if (ARGV[0] == 'list')
 	print(methods);
 else if (ARGV[0] == 'call' && ARGV[1] == 'status')
 	print(status());
-else if (ARGV[0] == 'call' && ARGV[1] == 'apply') {
+else if (ARGV[0] == 'call' && (ARGV[1] == 'apply' || ARGV[1] == 'recover')) {
 	let args;
 	try { args = json(fs.stdin.read('line')); } catch (e) {}
-	print(apply(args));
+	print(change(ARGV[1], args));
 }

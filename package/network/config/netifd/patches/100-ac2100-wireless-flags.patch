@@ -1,0 +1,53 @@
+--- a/config.c
++++ b/config.c
+@@ -550,6 +550,34 @@
+ 		system_udp_l3mdev(!strcmp(udp_l3mdev, "1"));
+ }
+
++/* libuci omits yes/no and on/off from boolean attributes. Interpret these
++ * before disabled interfaces are filtered and the remaining VIFs numbered.
++ */
++static void
++config_ac2100_flags(struct uci_section *s, const char *driver,
++		    const char *device, bool iface)
++{
++	static const char * const flags[] = {
++		"disabled", "hidden", "isolate", "ieee80211k", "bss_transition"
++	};
++	size_t i;
++
++	if (strcmp(driver, "mtwifi") ||
++	    (strcmp(device, "ac2100_2g") && strcmp(device, "ac2100_5g")))
++		return;
++
++	for (i = 0; i < (iface ? ARRAY_SIZE(flags) : 1); i++) {
++		const char *v = uci_lookup_option_string(uci_ctx, s, flags[i]);
++
++		if (!v)
++			continue;
++		if (!strcmp(v, "yes") || !strcmp(v, "on"))
++			blobmsg_add_u8(&b, flags[i], true);
++		else if (!strcmp(v, "no") || !strcmp(v, "off"))
++			blobmsg_add_u8(&b, flags[i], false);
++	}
++}
++
+ static void
+ config_parse_wireless_device(struct uci_section *s)
+ {
+@@ -566,6 +594,7 @@
+
+ 	blob_buf_init(&b, 0);
+ 	uci_to_blob(&b, s, drv->device.config);
++	config_ac2100_flags(s, driver_name, s->e.name, false);
+ 	wireless_device_create(drv, s->e.name, b.head);
+ }
+
+@@ -607,6 +636,7 @@
+
+ 	blob_buf_init(&b, 0);
+ 	uci_to_blob(&b, s, wdev->drv->interface.config);
++	config_ac2100_flags(s, wdev->drv->name, wdev->name, true);
+ 	vif = wireless_interface_create(wdev, b.head, s->anonymous ? name : s->e.name);
+ 	if (!vif)
+ 		return;
