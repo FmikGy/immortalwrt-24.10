@@ -7,5 +7,16 @@
 		"write": {
 			"ubus": { "luci.ac2100-hnat": [ "apply", "recover" ] }
 		}
+	},
+	"luci-app-wrtbwmon": {
+		"description": "查看和管理 AC2100 流量统计",
+		"read": {
+			"ubus": { "luci.wrtbwmon": [ "get_db_raw" ], "luci-rpc": [ "getHostHints" ] },
+			"uci": [ "wrtbwmon" ]
+		},
+		"write": {
+			"ubus": { "luci.wrtbwmon": [ "remove_db" ] },
+			"uci": [ "wrtbwmon" ]
+		}
 	}
 }

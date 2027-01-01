@@ -17,6 +17,7 @@
 #include "hnat.h"
 #include "ac2100.h"
 #include "updates.h"
+#include "traffic.h"
 
 /* MT7621 的 act_dp 只有六位。使用短编号，避免 ifindex 增长后被截断。 */
 struct wifi_port {
@@ -168,21 +169,26 @@ out:
 	rcu_read_unlock();
 }
 
-static void flush_now(const u8 *mac)
+void ac2100_flush_locked(const u8 *mac)
 {
 	struct flow_update update = {};
 
+	lockdep_assert_held(&ac2100_foe_lock);
 	if (mac)
 		memcpy(update.mac, mac, ETH_ALEN);
-	rcu_read_lock();
-	if (!ac2100_hnat_active())
-		goto out;
-	spin_lock_bh(&ac2100_foe_lock);
 	WRITE_ONCE(ac2100_generation, ac2100_generation + 1);
 	update.generation = ac2100_generation;
 	clear_entries(&update, 1, 0, AC2100_HNAT_ENTRIES);
-	spin_unlock_bh(&ac2100_foe_lock);
-out:
+}
+
+static void flush_now(const u8 *mac)
+{
+	rcu_read_lock();
+	if (ac2100_hnat_active()) {
+		spin_lock_bh(&ac2100_foe_lock);
+		ac2100_flush_locked(mac);
+		spin_unlock_bh(&ac2100_foe_lock);
+	}
 	rcu_read_unlock();
 }
 
@@ -464,6 +470,7 @@ static int start_engine(void __iomem *base, void *table, dma_addr_t dma)
 	if (err)
 		return err;
 	memset(ingress_source, 0, sizeof(ingress_source));
+	ac2100_count_start(base);
 	WRITE_ONCE(ac2100_generation, ac2100_generation + 1);
 	set_gmac_ppe_fwd(NR_GMAC1_PORT, 1);
 	set_gmac_ppe_fwd(NR_GMAC2_PORT, 1);
@@ -475,6 +482,7 @@ static void stop_engine(void)
 	/* FE 已经禁止新回调并等待 RCU 读者退出，释放流表前等待扫描结束。 */
 	cancel_work_sync(&update_work);
 	pending.count = 0;
+	ac2100_count_stop();
 	ac2100_sdk_stop();
 }
 
@@ -641,6 +649,7 @@ static int ac2100_probe(struct platform_device *pdev)
 		goto remove_fdb;
 	h->root = debugfs_create_dir("ac2100_hnat", NULL);
 	debugfs_create_file("status", 0400, h->root, h, &status_fops);
+	ac2100_count_init(h->root);
 	mutex_lock(&ac2100_enable_lock);
 	ac2100_ready = true;
 	mutex_unlock(&ac2100_enable_lock);
@@ -667,6 +676,7 @@ static int ac2100_remove(struct platform_device *pdev)
 	ac2100_set_enabled(false);
 	mutex_unlock(&ac2100_enable_lock);
 	debugfs_remove_recursive(hnat_priv->root);
+	ac2100_count_exit();
 	unregister_switchdev_notifier(&fdb_events);
 	unregister_netevent_notifier(&neighbors);
 	unregister_netdevice_notifier(&devices);

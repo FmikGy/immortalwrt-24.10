@@ -2,14 +2,38 @@
 	"admin/network/ac2100-hnat": {
 		"title": "网络加速",
 		"order": 61,
-		"action": {
-			"type": "view",
-			"path": "ac2100-hnat"
-		},
+		"action": { "type": "firstchild" }
+	},
+	"admin/network/ac2100-hnat/overview": {
+		"title": "加速设置",
+		"order": 10,
+		"action": { "type": "view", "path": "ac2100-hnat/overview" },
 		"depends": {
 			"acl": [ "luci-app-ac2100-hnat" ],
 			"fs": { "/etc/init.d/ac2100-hnat": "executable" },
 			"uci": { "ac2100_hnat": true }
 		}
+	},
+	"admin/network/ac2100-hnat/traffic": {
+		"title": "流量统计",
+		"order": 20,
+		"action": { "type": "view", "path": "ac2100-hnat/traffic" },
+		"depends": { "acl": [ "luci-app-wrtbwmon" ], "uci": { "wrtbwmon": true } }
+	},
+	"admin/network/ac2100-hnat/config": {
+		"title": "统计设置",
+		"order": 30,
+		"action": { "type": "view", "path": "ac2100-hnat/config" },
+		"depends": { "acl": [ "luci-app-wrtbwmon" ], "uci": { "wrtbwmon": true } }
+	},
+	"admin/network/usage": {
+		"action": { "type": "alias", "path": "admin/network/ac2100-hnat/traffic" },
+		"depends": { "acl": [ "luci-app-wrtbwmon" ] }
+	},
+	"admin/network/usage/details": {
+		"action": { "type": "alias", "path": "admin/network/ac2100-hnat/traffic" }
+	},
+	"admin/network/usage/config": {
+		"action": { "type": "alias", "path": "admin/network/ac2100-hnat/config" }
 	}
 }

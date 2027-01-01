@@ -8,7 +8,22 @@ const { chromium } = require('playwright');
 const luci = resolve(__dirname, '../../../../../feeds/luci');
 const resources = resolve(luci, 'modules/luci-base/htdocs/luci-static/resources');
 const theme = resolve(luci, 'themes/luci-theme-bootstrap/htdocs/luci-static/bootstrap');
-const view = resolve(__dirname, '../htdocs/luci-static/resources/view/ac2100-hnat.js');
+const app = process.env.AC2100_ROOT;
+const view = resolve(app || resolve(__dirname, '../htdocs'), (app ? 'www/' : '') + 'luci-static/resources/view/ac2100-hnat');
+const menu = require(resolve(app || resolve(__dirname, '../root'), 'usr/share/luci/menu.d/luci-app-ac2100-hnat.json'));
+const traffic = require('./traffic-browser');
+const base = 'admin/network/ac2100-hnat';
+const entry = 'http://router.test/cgi-bin/luci/' + base;
+
+// Populate the normal theme tree from the packaged menu, including untitled legacy aliases.
+const tree = { children: {} };
+for (const [path, spec] of Object.entries(menu)) {
+	let node = tree;
+	for (const part of path.split('/'))
+		node = node.children[part] ??= { title: part, children: {}, satisfied: true };
+	delete node.title;
+	Object.assign(node, spec);
+}
 
 const fixture = {
 	config: { revision: '1001', mode: 'hnat', fullcone: '1', native: false, conflict: false },
@@ -28,11 +43,19 @@ const pageHTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/cascade.css"><link rel="stylesheet" href="/mobile.css" media="(max-width: 600px)">
 <script src="/res/cbi.js"></script></head><body class="lang_zh_Hans">
-<div id="maincontent" class="container"><div id="view"></div></div>
+<div hidden><ul id="modemenu"></ul><ul id="topmenu"></ul></div>
+<div id="maincontent" class="container"><div id="tabmenu"></div><div id="view"></div></div>
 <script src="/res/luci.js"></script><script>
 window._ = s => s;
 window.calls = [];
-window.sample = ` + JSON.stringify(fixture) + `;
+const route = ` + JSON.stringify(menu) + `;
+let path = location.pathname.slice('/cgi-bin/luci/'.length);
+if (route[path].action.type === 'alias')
+	path = route[path].action.path;
+if (route[path].action.type === 'firstchild')
+	path = Object.keys(route).filter(k => k.startsWith(path + '/') && route[k].title)
+		.sort((a, b) => route[a].order - route[b].order)[0];
+window.sample = path.endsWith('/overview') ? ` + JSON.stringify(fixture) + ` : ` + JSON.stringify(traffic.fixture) + `;
 LuCI.prototype.probeRPCBaseURL = () => Promise.resolve('/ubus');
 LuCI.prototype.probeSystemFeatures = () => Promise.resolve({});
 LuCI.prototype.hasSystemFeature = key => key === 'fullcone' && location.search !== '?ro';
@@ -42,13 +65,13 @@ LuCI.prototype.initDOM = () => {
 	document.dispatchEvent(new CustomEvent('luci-loaded'));
 };
 window.L = new LuCI({ base_url: '/res', resource: '/res', media: '/bootstrap',
-	scriptname: '/cgi-bin/luci', requestpath: '/', pathinfo: '', documentroot: '',
+	scriptname: '/cgi-bin/luci', requestpath: path.split('/'), dispatchpath: path.split('/'), pathinfo: '', documentroot: '',
 	pollinterval: 5, ubuspath: '/ubus/', sessionid: '0'.repeat(32), token: '',
 	nodespec: { satisfied: true, readonly: location.search == '?ro' } });
 window.E = (...args) => L.dom.create(...args);
 L.require('poll').then(poll => {
 	poll.add = (fn, seconds) => { window.refresh = fn; window.seconds = seconds; };
-	return L.require('view.ac2100-hnat');
+	return L.require('menu-bootstrap').then(() => L.require('view.' + route[path].action.path.replaceAll('/', '.')));
 }).then(v => { window.app = v; });
 </script></body></html>`;
 
@@ -57,6 +80,30 @@ const rpc = `'use strict';
 return baseclass.extend({
 	setBaseURL() {}, addInterceptor() {}, removeInterceptor() {},
 	declare(spec) { return async (...args) => {
+		if (spec.object === 'uci' && spec.method === 'get')
+			return {
+				general: { '.name': 'general', '.type': 'wrtbwmon', '.index': 0, enabled: '1', lan: 'br-lan' },
+				label: { '.name': 'label', '.type': 'alias', '.index': 1, name: '客厅', mac: '22:33:44:55:66:77' },
+				manual: { '.name': 'manual', '.type': 'alias', '.index': 2, model: '小米电视 S 65', mac: '12:34:56:78:90:AB' }
+			};
+		if (spec.object === 'uci' && ['add', 'set', 'delete'].includes(spec.method)) {
+			window.calls.push([spec.method, ...args]);
+			return spec.method === 'add' ? 'newAlias' : 0;
+		}
+		if (spec.method === 'getHostHints')
+			return window.hints || {
+				'22:33:44:55:66:77': { name: 'TV', ipaddrs: ['192.168.31.22'] },
+				'AA:BB:CC:DD:EE:FF': { name: '<img src=x>', ip6addrs: ['2001:db8::a'] }
+			};
+		if (spec.object === 'luci.wrtbwmon') {
+			window.calls.push([spec.method, ...args]);
+			if (window.offline) throw new Error('offline');
+			if (spec.method === 'remove_db') {
+				sample.session = '7890';
+				sample.hosts = [];
+			}
+			return structuredClone(sample);
+		}
 		if (spec.object !== 'luci.ac2100-hnat') return {};
 		if (spec.method === 'apply') {
 			window.calls.push(args);
@@ -92,21 +139,31 @@ async function main() {
 			const url = new URL(route.request().url());
 			const path = url.pathname;
 			if (url.origin !== 'http://router.test') return route.abort();
-			if (path === '/') return route.fulfill({ contentType: 'text/html', body: pageHTML });
+			if (path.startsWith('/cgi-bin/luci/') && menu[path.slice('/cgi-bin/luci/'.length)])
+				return route.fulfill({ contentType: 'text/html', body: pageHTML });
+			if (path === '/cgi-bin/luci/admin/menu')
+				return route.fulfill({ json: tree });
+			if (path === '/res/menu-bootstrap.js')
+				return route.fulfill({ path: resolve(theme, '../resources/menu-bootstrap.js') });
 			if (path === '/cascade.css' || path === '/mobile.css')
 				return route.fulfill({ path: theme + path, contentType: 'text/css' });
 			if (path === '/res/rpc.js') return route.fulfill({ contentType: 'text/javascript', body: rpc });
-			if (path === '/res/view/ac2100-hnat.js') return route.fulfill({path: view});
+			if (/^\/res\/view\/ac2100-hnat\/(overview\.js|traffic\.css|traffic\.js|devices\.js|config\.js)$/.test(path))
+				return route.fulfill({ path: view + path.slice(path.lastIndexOf('/')) });
 			if (/^\/res\/[\w-]+\.js$/.test(path))
 				return route.fulfill({ path: resources + path.slice(4) });
 			return route.abort();
 		});
-		await page.goto('http://router.test/');
+		await page.goto(entry);
 		const body = () => page.locator('#view').innerText();
 		const mode = page.locator('select');
 		const fullcone = page.locator('input[type=checkbox]');
 		const button = page.locator('.cbi-button-apply');
 		await mode.waitFor();
+		await page.locator('#tabmenu li.active').waitFor();
+		assert.deepEqual(await page.locator('#tabmenu a').allTextContents(), ['加速设置', '流量统计', '统计设置']);
+		assert.deepEqual(await page.locator('#topmenu .dropdown-menu a').allTextContents(), ['网络加速']);
+		assert.equal(await page.locator('#tabmenu li.active').innerText(), '加速设置');
 		assert.equal(await mode.inputValue(), 'hnat');
 		assert(await fullcone.isChecked());
 		assert.doesNotMatch(await body(), /未检测到 FullCone/);
@@ -171,7 +228,7 @@ async function main() {
 		assert.match(await body(), /配置已在其他页面更改/);
 		await page.evaluate(async () => { window.disconnected = true; await refresh(); });
 		assert.match(await body(), /稍后自动重试/);
-		await page.goto('http://router.test/?ro');
+		await page.goto(entry + '?ro');
 		await mode.waitFor();
 		assert(await mode.isDisabled() && await fullcone.isDisabled());
 		assert.match(await body(), /未检测到 FullCone/);
@@ -181,7 +238,11 @@ async function main() {
 			await refresh();
 		});
 		assert(await recover.isHidden());
+		await page.goto(entry);
+		await page.setViewportSize({ width: 1120, height: 820 });
+		await traffic.checkTraffic(page);
 		assert.deepEqual(errors, []);
+		console.log('PASS single menu, native LuCI tabs, device models, per-IP totals, mobile filters, reset, read-only, aliases and 129 rows (320–1120px)');
 		console.log('PASS LuCI 24.10 native widgets, 1120/390/320 px, live status, 64-bit values, edit preservation, apply, rollback, stale config, offline and read-only');
 	}
 	finally {

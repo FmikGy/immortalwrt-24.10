@@ -30,6 +30,7 @@ int get_index_from_dev(const struct net_device *dev);
 bool ac2100_is_apcli(unsigned int index);
 bool ac2100_deliver_wifi(struct sk_buff *skb);
 void ac2100_flush(void);
+void ac2100_flush_locked(const u8 *mac);
 int ac2100_flow_init(void);
 void ac2100_flow_exit(void);
 unsigned int ac2100_egress(void *priv, struct sk_buff *skb,

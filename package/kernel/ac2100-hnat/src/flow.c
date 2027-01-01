@@ -15,10 +15,15 @@
 #include "nf_hnat_mtk.h"
 #include "hnat.h"
 #include "ac2100.h"
+#include "traffic.h"
 
 enum ac2100_forwarding {
 	ROUTED = 1,
 	BRIDGED = 2,
+	ROUTED_UP = 3,
+	ROUTED_DOWN = 4,
+	BRIDGED_UP = 5,
+	BRIDGED_DOWN = 6,
 };
 
 /* 由内核解析线上实际发送的二层封装和转换后的地址、端口。 */
@@ -68,12 +73,12 @@ static bool packet_keys(struct sk_buff *skb, struct flow_packet *p)
 }
 
 /* 绑定之前再次核实原始流，排除在排队期间重新分配的表项。 */
-static u32 flow_cookie(const struct foe_entry *e)
+static u32 flow_cookie(const struct foe_entry *e, u32 generation)
 {
 	const u8 *tuple = (const u8 *)e + sizeof(u32);
 	u32 size = IS_IPV4_HNAPT(e) ? 12 : 36;
 
-	return jhash(tuple, size, READ_ONCE(ac2100_generation) ^ e->udib1.udp) | BIT(31);
+	return jhash(tuple, size, generation ^ e->udib1.udp) | BIT(31);
 }
 
 static bool matches_ct(const struct foe_entry *e, const struct nf_conntrack_tuple *tuple)
@@ -117,13 +122,20 @@ static unsigned int forward(void *priv, struct sk_buff *skb, const struct nf_hoo
 	struct nf_conn *ct;
 	enum ip_conntrack_info info;
 	bool bridge = state->pf == NFPROTO_BRIDGE;
+	bool tagged = ac2100_hnat_active() && is_magic_tag_valid(skb) &&
+		      skb_hnat_is_hashed(skb);
+	/* Discard a pending bind if the LAN changes after classification. */
+	u32 generation = tagged ? READ_ONCE(ac2100_generation) : 0;
+	enum bw_dir dir = BW_NONE;
 
-	if (!ac2100_hnat_active() || !is_magic_tag_valid(skb) || !skb_hnat_is_hashed(skb))
-		return NF_ACCEPT;
-	if (skb_hnat_reason(skb) == HIT_BIND_KEEPALIVE_DUP_OLD_HDR) {
+	if (tagged && skb_hnat_reason(skb) == HIT_BIND_KEEPALIVE_DUP_OLD_HDR) {
 		atomic64_inc(&ac2100_stats.keepalive);
 		return NF_DROP;
 	}
+	if (READ_ONCE(ac2100_collect))
+		dir = ac2100_count_forward(skb, state);
+	if (!tagged)
+		return NF_ACCEPT;
 	if (skb_hnat_reason(skb) != HIT_UNBIND_RATE_REACH || ac2100_marked(skb) ||
 	    skb_hnat_alg(skb) || (skb_dst(skb) && dst_xfrm(skb_dst(skb))) ||
 	    secpath_exists(skb) || skb->encapsulation)
@@ -144,8 +156,14 @@ static unsigned int forward(void *priv, struct sk_buff *skb, const struct nf_hoo
 		    !matches_ct(e, nf_ct_tuple(ct, CTINFO2DIR(info))))
 			return NF_ACCEPT;
 	}
-	skb_hnat_filled(skb) = bridge ? BRIDGED : ROUTED;
-	skb->ac2100_hnat[2] = flow_cookie(e);
+	/* Three bits are available, with 7 reserved for HNAT_INFO_FILLED. */
+	if (dir == BW_UP)
+		skb_hnat_filled(skb) = bridge ? BRIDGED_UP : ROUTED_UP;
+	else if (dir == BW_DOWN)
+		skb_hnat_filled(skb) = bridge ? BRIDGED_DOWN : ROUTED_DOWN;
+	else
+		skb_hnat_filled(skb) = bridge ? BRIDGED : ROUTED;
+	skb->ac2100_hnat[2] = flow_cookie(e, generation);
 	return NF_ACCEPT;
 }
 
@@ -232,11 +250,12 @@ static void bind_flow(struct sk_buff *skb, struct net_device *dev, bool wifi)
 	struct foe_entry *foe, e = {};
 	struct ethhdr *eth = (struct ethhdr *)skb->data;
 	unsigned int input, id = 0, output;
+	unsigned int kind;
 	bool bridge;
 
 	if (!ac2100_hnat_active() || !is_magic_tag_valid(skb) ||
 	    !skb_hnat_is_hashed(skb) || skb_hnat_reason(skb) != HIT_UNBIND_RATE_REACH ||
-	    (skb_hnat_filled(skb) != ROUTED && skb_hnat_filled(skb) != BRIDGED) ||
+	    skb_hnat_filled(skb) < ROUTED || skb_hnat_filled(skb) > BRIDGED_DOWN ||
 	    ac2100_marked(skb) || !netif_running(dev) || !netif_carrier_ok(dev) ||
 	    !packet_keys(skb, &p) ||
 	    !bridge_destination(dev, eth->h_dest, p.vlan.vlan_id))
@@ -262,10 +281,11 @@ static void bind_flow(struct sk_buff *skb, struct net_device *dev, bool wifi)
 		path.flags |= HNAT_PATH_VLAN;
 		path.vlan_id = p.vlan.vlan_id | (p.vlan.vlan_priority << VLAN_PRIO_SHIFT);
 	}
-	bridge = skb_hnat_filled(skb) == BRIDGED;
+	kind = skb_hnat_filled(skb);
+	bridge = kind == BRIDGED || kind == BRIDGED_UP || kind == BRIDGED_DOWN;
 	foe = hnat_priv->foe_table_cpu[0] + skb_hnat_entry(skb);
 	spin_lock_bh(&ac2100_foe_lock);
-	if (!learnable(foe) || flow_cookie(foe) != skb->ac2100_hnat[2] ||
+	if (!learnable(foe) || flow_cookie(foe, ac2100_generation) != skb->ac2100_hnat[2] ||
 	    (input && !get_dev_from_index(input)) || (wifi && get_dev_from_index(id) != dev))
 		goto out;
 	e.bfib1.pkt_type = foe->udib1.pkt_type;
@@ -280,6 +300,10 @@ static void bind_flow(struct sk_buff *skb, struct net_device *dev, bool wifi)
 	    (int)hnat_dsa_fill_stag(dev, &e, &path, ntohs(p.basic.n_proto), 0) < 0)
 		goto out;
 	e.bfib1.ttl = !bridge;
+	if (kind == ROUTED_UP || kind == BRIDGED_UP)
+		ac2100_count_bind(&e, BW_UP);
+	else if (kind == ROUTED_DOWN || kind == BRIDGED_DOWN)
+		ac2100_count_bind(&e, BW_DOWN);
 	e.bfib1.state = BIND;
 	ac2100_bound_generation[skb_hnat_entry(skb)] = ac2100_generation;
 	/* 先提交完整的转发参数，最后一次写入才允许 PPE 命中。 */

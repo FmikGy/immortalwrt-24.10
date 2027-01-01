@@ -11,11 +11,14 @@ const [program, ...args] = process.argv.slice(2);
 assert(program, 'Pass a ucode interpreter and module paths');
 const root = resolve(__dirname, '../root');
 const acl = require(root + '/usr/share/rpcd/acl.d/luci-app-ac2100-hnat.json')['luci-app-ac2100-hnat'];
-const menu = require(root + '/usr/share/luci/menu.d/luci-app-ac2100-hnat.json')['admin/network/ac2100-hnat'];
+const menu = require(root + '/usr/share/luci/menu.d/luci-app-ac2100-hnat.json');
 assert.deepEqual(acl.read, { ubus: { 'luci.ac2100-hnat': ['status'] } });
 assert.deepEqual(acl.write, { ubus: { 'luci.ac2100-hnat': ['apply', 'recover'] } });
-assert.deepEqual(menu.depends.acl, ['luci-app-ac2100-hnat']);
-assert.equal(menu.action.path, 'ac2100-hnat');
+const base = 'admin/network/ac2100-hnat';
+assert.equal(menu[base].action.type, 'firstchild');
+assert.equal(menu[base].depends?.acl, undefined);
+assert.deepEqual(menu[base + '/overview'].depends.acl, ['luci-app-ac2100-hnat']);
+assert.equal(menu[base + '/overview'].action.path, 'ac2100-hnat/overview');
 
 const dir = fs.mkdtempSync(resolve(tmpdir(), 'hnat-rpc-'));
 const write = (path, data) => fs.writeFileSync(resolve(dir, path), data);

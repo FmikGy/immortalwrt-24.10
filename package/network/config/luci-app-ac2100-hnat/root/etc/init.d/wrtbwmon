@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Adapted from the OpenWrt wrtbwmon init script, Copyright (C) 2019 OpenWrt.org
+
+START=99
+STOP=10
+USE_PROCD=1
+
+meter=/sys/kernel/debug/ac2100_hnat/traffic
+
+service_triggers() {
+	procd_add_reload_trigger wrtbwmon
+}
+
+stop_service() {
+	[ ! -e "$meter" ] || echo stop > "$meter"
+}
+
+start_service() {
+	local enabled lan
+
+	config_load wrtbwmon || return 1
+	config_get_bool enabled general enabled 0
+	config_get lan general lan br-lan
+	if [ "$enabled" != 1 ]; then
+		stop_service
+		return $?
+	fi
+	case "$lan" in
+		''|stop|reset|[!A-Za-z0-9]*|*[!A-Za-z0-9_.:-]*) return 1 ;;
+	esac
+	[ "${#lan}" -le 15 ] || return 1
+	# Loading the module does not request hardware forwarding.
+	[ -e "$meter" ] || modprobe mtkhnat || return 1
+	[ -e "$meter" ] && printf '%s\n' "$lan" > "$meter"
+}
+
+reload_service() {
+	start_service
+}

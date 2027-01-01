@@ -1,0 +1,3 @@
+config wrtbwmon 'general'
+	option enabled '0'
+	option lan 'br-lan'

@@ -136,15 +136,29 @@ cc -std=c11 -Wall -Wextra -Werror \
 # 在独立目录中使用镜像内的 UCI，检查首次配置和重复执行。
 ucode=(qemu-mipsel -L "$root" "$root/usr/bin/ucode" -L "$root/usr/lib/ucode/*.so")
 ui=package/network/config/luci-app-ac2100-hnat
-grep -Fx 'luci-app-ac2100-hnat - 1.0-r2' "$manifest"
-for name in usr/libexec/rpcd/luci.ac2100-hnat usr/share/luci/menu.d/luci-app-ac2100-hnat.json \
+grep -Fx 'luci-app-ac2100-hnat - 2.0-r1' "$manifest"
+if grep -Eq '^(luci-app-wrtbwmon|wrtbwmon) - ' "$manifest"; then
+	echo "镜像重复安装了独立流量统计包" >&2
+	exit 1
+fi
+for name in usr/libexec/rpcd/luci.ac2100-hnat usr/libexec/rpcd/luci.wrtbwmon \
+	etc/init.d/wrtbwmon etc/config/wrtbwmon usr/share/luci/menu.d/luci-app-ac2100-hnat.json \
 	usr/share/rpcd/acl.d/luci-app-ac2100-hnat.json; do
 	cmp "$ui/root/$name" "$root/$name"
 done
 test -x "$root/usr/libexec/rpcd/luci.ac2100-hnat"
-cmp "$ui/htdocs/luci-static/resources/view/ac2100-hnat.js" "$root/www/luci-static/resources/view/ac2100-hnat.js"
-node --check "$root/www/luci-static/resources/view/ac2100-hnat.js"
+test -x "$root/usr/libexec/rpcd/luci.wrtbwmon"
+test -x "$root/etc/init.d/wrtbwmon"
+test -L "$root/etc/rc.d/S99wrtbwmon"
+test ! -e "$root/usr/share/luci/menu.d/luci-app-wrtbwmon.json"
+test ! -e "$root/usr/share/rpcd/acl.d/luci-app-wrtbwmon.json"
+for file in overview.js traffic.js devices.js config.js traffic.css; do
+	name="luci-static/resources/view/ac2100-hnat/$file"
+	cmp "$ui/htdocs/$name" "$root/www/$name"
+	case "$file" in *.js) node --check "$root/www/$name" ;; esac
+done
 node "$ui/tests/rpc.js" "${ucode[@]}"
+node "$ui/tests/traffic-rpc.js" "${ucode[@]}"
 initialize_wireless() {
 	"${ucode[@]}" "$root/usr/share/ac2100/defaults.uc" "$1"
 	"${ucode[@]}" "$pkg/tests/defaults.uc" "$1"
@@ -188,7 +202,7 @@ if grep -aFq 'tr_entry->CachedBuf[0]' "$modules/mt7603e.ko"; then
 	exit 1
 fi
 cmp "$modules/mt_wifi.ko" "$linux_dir"/ac2100-mt7615d-*/ipkg-*/kmod-ac2100-mt7615d/lib/modules/"$kernel_version"/mt_wifi.ko
-for source in flow.c ac2100.c ac2100.h updates.h; do
+for source in flow.c ac2100.c ac2100.h updates.h traffic.c traffic.h; do
 	cmp "package/kernel/ac2100-hnat/src/$source" "$linux_dir"/ac2100-hnat-*/"$source"
 done
 make -s -f package/kernel/ac2100-hnat/tests/flow.mk LINUX_VERSION="$kernel_version" test-flow
@@ -214,7 +228,7 @@ for hook in register unregister rx tx flush; do
 done
 # 核对无线驱动、双频引导和硬件转发模块的版本。
 for spec in 'ac2100-wifi - 1.0-r11' \
-	'ac2100-bndstrg - 3.1.3-r3' "kmod-ac2100-hnat - $kernel_version.5.10.109-r5" \
+	'ac2100-bndstrg - 3.1.3-r3' "kmod-ac2100-hnat - $kernel_version.5.10.109-r6" \
 	"kmod-ac2100-mt7603e - $kernel_version.4.1.2.0-r7" "kmod-ac2100-mt7615d - $kernel_version.5.1.0.0-r4"; do
 	grep -Fx "$spec" "$manifest"
 done

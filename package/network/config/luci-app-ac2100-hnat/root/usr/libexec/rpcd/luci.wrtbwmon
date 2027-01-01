@@ -1,0 +1,75 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+'use strict';
+
+import * as fs from 'fs';
+import { cursor } from 'uci';
+
+const meter = '/sys/kernel/debug/ac2100_hnat/traffic';
+const methods = { get_db_raw: {}, remove_db: { session: '' } };
+
+function parse(raw) {
+	let lines = split(trim(raw), '\n');
+	let header = match(shift(lines), /^v1 ([01]) ([01]) ([a-zA-Z0-9_.:-]+) (\d+) (\d+) (\d+) (\d+)$/);
+	if (!header || length(lines) > 129)
+		return null;
+	let data = {
+		enabled: header[1] == '1', active: header[2] == '1', device: header[3],
+		session: header[4], ms: int(header[5]), used: int(header[6]), capacity: int(header[7]),
+		hosts: []
+	};
+	for (let line in lines) {
+		let m = match(line, /^(other|[0-9a-f:.]+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)$/);
+		if (!m)
+			return null;
+		// Keep every byte counter as a decimal string up to the browser.
+		push(data.hosts, {
+			ip: m[1], cpu_up: m[2], cpu_down: m[3], ppe_up: m[4], ppe_down: m[5],
+			first: int(m[6]), last: int(m[7]), group: int(m[8])
+		});
+	}
+	return data;
+}
+
+function status() {
+	let c = cursor();
+	let enabled = c.load('/etc/config/wrtbwmon') &&
+		index(['true', 'yes', 'on', '1'], c.get('wrtbwmon', 'general', 'enabled')) >= 0;
+	let device = c.get('wrtbwmon', 'general', 'lan') || 'br-lan';
+	let raw = fs.readfile(meter);
+	if (raw == null)
+		return enabled ? { error: 'driver' } : { enabled: false, hosts: [] };
+	let data = parse(raw);
+	if (!data)
+		return { error: 'invalid' };
+	if (enabled != data.enabled || (enabled && data.device != device))
+		return { error: 'service' };
+	if (!enabled)
+		return data;
+	data.present = !!fs.stat('/sys/class/net/' + data.device);
+	if (!data.active && c.load('/etc/config/firewall'))
+		data.software = index(['true', 'yes', 'on', '1'],
+			c.get('firewall', '@defaults[0]', 'flow_offloading')) >= 0;
+	return data;
+}
+
+function reset(args) {
+	let data = status();
+	if (!data.enabled || args?.session !== data.session)
+		return { error: 'stale' };
+	let command = 'reset ' + data.session + '\n';
+	if (fs.writefile(meter, command) !== length(command))
+		return { error: 'reset' };
+	let after = status();
+	return after.enabled && after.session !== data.session ? after : { error: 'reset' };
+}
+
+if (ARGV[0] == 'list')
+	print(methods);
+else if (ARGV[0] == 'call' && ARGV[1] == 'get_db_raw')
+	print(status());
+else if (ARGV[0] == 'call' && ARGV[1] == 'remove_db') {
+	let args;
+	try { args = json(fs.stdin.read('line')); } catch (e) {}
+	print(reset(args));
+}

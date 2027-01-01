@@ -27,7 +27,8 @@ OpenWrt 内核补丁栈。
 - `ac2100-wifi`：netifd 无线驱动脚本、UCI 配置生成、状态后端和定制 LuCI
   无线页面。补丁以镜像根文件系统覆盖层方式安装，不修改上游 LuCI 源文件。
 - `ac2100-bndstrg`：802.11k/v 双频引导服务，依赖驱动返回的信号和终端状态。
-- `luci-app-ac2100-hnat` 提供 LuCI 网络加速页面和专用 rpcd 接口，随厂商预设安装。
+- `luci-app-ac2100-hnat` 在一个 LuCI 插件中提供加速设置、流量统计和统计设置。
+  厂商预设内置该插件，HNAT 与流量采集分别控制，默认均关闭。
 
 ## 构建
 
@@ -151,7 +152,12 @@ Redmi AC2100 的旧配置或自定义配置只要同时内置 `ac2100-wifi` 和
 `kmod-ac2100-hnat`，执行 `make defconfig` 时也会默认选中插件。可在
 `make menuconfig` 的 LuCI → Applications 中取消选择，明确关闭的设置会保留。
 
-在「网络 → 网络加速」选择「关闭」「软件流量卸载」或「硬件加速（MTK HNAT）」，
+打开「网络 → 网络加速」，可在「加速设置」「流量统计」「统计设置」三个标签页间切换。
+每次只加载当前页面需要的表单和轮询。旧的流量明细和设置书签仍然有效。
+
+#### 加速设置
+
+在「加速设置」选择「关闭」「软件流量卸载」或「硬件加速（MTK HNAT）」，
 点击「保存并应用」。安装插件不会自动开启 HNAT。该页面依赖本分支的
 `kmod-ac2100-hnat` 和配套 firewall4，原版内核不能通过单独安装插件启用 SDK HNAT。
 
@@ -181,13 +187,130 @@ Redmi AC2100 的旧配置或自定义配置只要同时内置 `ac2100-wifi` 和
 条目数与总容量。IPv4、IPv6、无线及中继绑定次数和无线转发包数从驱动加载起
 累计，中继计入无线。统计需要挂载 debugfs，缺少统计时页面会提示。
 
-在仓库根目录运行以下测试。后端测试需要 Node.js 和带 fs、uci 模块的 ucode，
-界面测试还需要本地 LuCI feed、Playwright 和 Chromium。
+#### 安装与升级
+
+从 `2.0-r1` 起，`luci-app-ac2100-hnat` 自带统计页面、`wrtbwmon` 启动脚本、
+配置和 rpcd 接口。编译时只选这一个 LuCI 插件，保留配套的 `kmod-ac2100-hnat`
+及 firewall4。插件继续使用 `/etc/config/wrtbwmon` 保存采集设置、设备型号与备注。
+原有的两个 RPC 权限组分别对应加速管理和流量统计。分权账号可按需授予
+`luci-app-ac2100-hnat` 或 `luci-app-wrtbwmon` 的读取和写入权限。
+只读账号不能应用加速模式、重建防火墙、修改采集设置或清零。
+
+- 第一次移植或使用旧版内核时，用同一份源码编译厂商固件。硬件统计需要带统计接口的
+  `kmod-ac2100-hnat` 5.10.109-r6 和 debugfs。单装 IPK 无法为旧驱动补上统计接口。
+- 若设备已使用本分支的配套内核，且只装有旧版加速插件，可以直接升级合并包。
+- 若已安装此前移植的两个独立统计包，先备份配置，再依次移除旧前端和采集包，
+  最后安装合并包。合并包声明了冲突，避免两个包同时管理同一路径。移除采集服务会
+  **清空当前内存中的流量记录**，设备型号与备注由配置文件保留。以下命令假设
+  已将新包放在 `/tmp`，备份文件也在 `/tmp`，重启前请另存到电脑。
+
+```sh
+cp -p /etc/config/wrtbwmon /tmp/wrtbwmon.before-merge &&
+opkg remove luci-app-wrtbwmon &&
+opkg remove wrtbwmon &&
+opkg install /tmp/luci-app-ac2100-hnat_2.0-r1_all.ipk
+```
+
+升级时若 opkg 提示生成 `/etc/config/wrtbwmon-opkg`，原有配置仍然生效。
+在「统计设置」核对开关、局域网设备、型号和备注。若浏览器仍显示旧菜单，重新登录 LuCI。
+
+### 流量统计（实验功能）
+
+在「网络 → 网络加速 → 统计设置」中勾选「启用统计」，确认局域网设备名
+（默认 `br-lan`）后保存并应用。打开「流量统计」查看设备用量。统计和 HNAT 开关相互独立。
+启停统计、清零或更换设备会清除统计并使现有硬件流表重新学习，短时间内可能影响吞吐。
+
+#### 按设备查看
+
+- 列表默认显示设备型号。浏览器从 LuCI 提供的主机名中提取明确的型号，例如
+  `Redmi-K70-Pro` 会显示为 `Redmi K70 Pro`。主机名可由用户修改，型号仅供参考。
+  只有 `iPhone` 这类名称时，页面不会推断代际。没有型号时依次使用备注和主机名。
+- 点开设备，选择「设置型号和备注」即可编辑对应的 MAC，也可在「统计设置」中添加。
+  手填型号优先，同款手机可分别备注为「工作手机」和「备用手机」。只修改型号或备注
+  不会清零。自动识别无需新增常驻服务或上传设备信息。
+- 同一 MAC 下的 IPv4 和 IPv6 流量合并为一行，速率先按地址计算再求和。同型号的
+  不同设备分行显示，名称下方的 MAC 尾号可用于区分。无法匹配或存在多个 MAC 的地址
+  单独列出。切换「按 IP」可核对每个地址的计数。
+- 内核按 IP 计数，页面按当前 IP 与 MAC 的对应关系汇总。设备切换随机 MAC 或网卡时
+  可能分成多行。DHCP 重新分配地址后，该 IP 的历史流量仍计入当前对应的设备。
+
+#### 查看流量明细
+
+- 顶部汇总全部地址。下载和上传的折线分别显示当前页面最近 60 秒内的速率采样，
+  两条线按各自峰值缩放。硬件转发占比按 PPE 上下行字节之和除以累计流量计算。
+  累计流量已包含硬件转发，不能再把两列相加。
+- 列表默认按下载速率降序排列。点击表头切换排序，横条表示该行的速率占当前列表
+  同方向总速率的比例。手机上可以在「实时」与「累计」之间切换。
+  点开一行可查看完整 IP、MAC、主机名、活动时间和 CPU、硬件各自的上传下载量。
+- 可搜索型号、备注、原主机名、IP 或 MAC。按设备显示时，搜索任一 IP 将显示整台设备。
+  选择 IPv4 或 IPv6 只汇总该类型的地址。「近 1 分钟活跃」按当前行最后一次活动筛选。
+  筛选只改变列表和表尾合计。**清零统计会清除所有地址的记录，包括未显示的地址。**
+- 默认每 5 秒刷新，第二次采样开始显示速率。暂停自动刷新后仍可手动刷新，
+  驱动会继续累计流量。刷新失败时保留上次的数据显示和更新时间，并暂停清零操作。
+  显示方式、排序、速率单位和刷新间隔只记录在当前浏览器标签页的 LuCI 会话中。
+- 统计保存在内存中，重启和卸载模块都会清零。本版不使用旧版的 iptables 规则、
+  数据库文件或任意路径写入接口。
+
+#### 来源与计量口径
+
+- 参考 [padavanonly/immortalwrt-mt798x 的 LuCI 插件](https://github.com/padavanonly/immortalwrt-mt798x/tree/015af9e3f2ca773392112946abb8c46aa2bbfaa2/package/mtk/applications/luci-app-wrtbwmon)
+  2.0.13（Apache-2.0）和 [wrtbwmon](https://github.com/padavanonly/immortalwrt-mt798x/tree/015af9e3f2ca773392112946abb8c46aa2bbfaa2/package/mtk/applications/wrtbwmon)
+  1.2.1-r3（GPL-2.0）。原版读取 iptables 计数，MT798x 的
+  [内核补丁](https://github.com/padavanonly/immortalwrt-mt798x/blob/015af9e3f2ca773392112946abb8c46aa2bbfaa2/target/linux/mediatek/patches-5.4/999-2903-mtkhnat-enhance.patch)
+  会把连接跟踪中的硬件增量加入规则计数。本版沿用包名和明细、设置入口，针对
+  firewall4 和 MT7621 重写采集与 rpcd 数据格式。旧版脚本、数据库和 RPC 客户端不能直接混用。
+- MT7621 的 SDK HNAT 没有启用 MT798x 的逐连接 MIB。本版在绑定流表时设置
+  `IB2.port_ag`，依据 [MT7621 的寄存器定义](https://github.com/hanwckf/rt-n56u/blob/23387b278a7cf728748af606760758f5d59d1451/trunk/proprietary/rt_ppe/hw_nat/frame_engine.h#L196-L199)
+  和 [PpeGetAGCnt 的读取顺序](https://github.com/hanwckf/rt-n56u/blob/23387b278a7cf728748af606760758f5d59d1451/trunk/proprietary/rt_ppe/hw_nat/hwnat_ioctl.c#L216-L226)
+  从 FE 基址加 `0x2000 + 16 × 组号` 读取字节低位、高位和包数。建立初值后按差值累计，
+  连读时检测读清行为。寄存器行为、Wi‑Fi 出口及中继是否都能计数仍需在真机验证。
+- 普通转发按通过选定 LAN 边界的 IPv4、IPv6 包计数。上传取 SNAT 前的源地址，
+  下载取 DNAT 后的目的地址。桥接中继按同一网桥上已注册的 AP 客户端口识别上联。
+  路由器本机收发、普通 LAN 内交换、组播和 PPE 保活副本不纳入统计。
+  软件流量卸载和自定义流表可能绕过统计。CPU 取网络层长度，硬件按 FE 字节计数，
+  封装、协议头和重传均可能使结果与应用传输量不同。
+- 每次启用硬件引擎后，前 30 个获得独立计数组的 IP 使用第 1 到 60 组，
+  每个地址的上传和下载各占一组。先到先分配，普通连接老化后不复用，以免串账。
+  第 61 和 62 组汇总剩余的硬件流量。内存表最多保留 128 个 IP，超出后的普通流量
+  也并入「其他」。在「全部地址」下查看溢出流量。更换加速模式时保留已采集的总数。
+- 驱动在读取快照和关闭引擎时采集硬件增量。「最近活动」对硬件流量表示采样时间。
+  关闭浏览器不会停止计数，长期无人采样期间如果硬件意外复位，可能损失尚未读取的增量。
+
+#### 真机核验
+
+1. 关闭加速后启用统计，使用一台 LAN 终端向 WAN 侧服务器进行持续上传和下载，
+   确认 `cpu_up`、`cpu_down` 的方向。测试服务器应在路由器外部。
+2. 在网络加速页面选择 MTK HNAT，清零统计，使用同一终端分别运行
+   `iperf3 -c <WAN侧地址> -t 60` 和 `iperf3 -c <WAN侧地址> -R -t 60`。
+   传输期间隔几秒读取以下数据，确认 `active` 为 1、流表已绑定、对应 IP 的
+   `ppe_up` 或 `ppe_down` 持续增长。分配了组号只能说明已绑定，不能证明硬件计数有效。
+
+   ```sh
+   cat /sys/kernel/debug/ac2100_hnat/status
+   cat /sys/kernel/debug/ac2100_hnat/traffic
+   ubus call luci.wrtbwmon get_db_raw
+   ```
+
+3. 分别用有线、2.4 GHz、5 GHz 和无线中继测试。两个终端同时反向传输，
+   核对是否串账。测试 IPv6、清零重新绑定、空闲时不增长和超过 4 GiB 的连续传输。
+   如已绑定但硬件字节长期为零或出现跳变，先关闭统计并记录两次快照及对应的设备和方向。
+
+快照首行依次是版本、采集开关、引擎状态、设备、会话号、开机毫秒数、已用和可用的
+独立计数组对数。数据行依次是 IP、CPU 上传、CPU 下载、PPE 上传、PPE 下载、
+首次及最近活动的开机秒数、上传组号。组号 0 表示没有专属组。
+字节计数通过 RPC 传递十进制字符串，避免浏览器处理大整数时损失精度。
+
+在仓库根目录运行以下开发测试。后端测试需要 Node.js 和带 fs、uci 模块的 ucode。
+界面测试还需要本地 LuCI feed、Playwright 和 Chromium。模拟数据不能替代真机校准。
 
 ```sh
 app=package/network/config/luci-app-ac2100-hnat
+sh package/kernel/ac2100-hnat/tests/config.sh
 node "$app/tests/rpc.js" ucode
+node "$app/tests/traffic-rpc.js" ucode
 AC2100_CHROMIUM=/usr/bin/chromium node "$app/tests/ui-browser.js"
+# 编译厂商内核和 HNAT 模块后运行
+make -s -f package/kernel/ac2100-hnat/tests/flow.mk test-flow
 ```
 
 ## 许可与验证边界

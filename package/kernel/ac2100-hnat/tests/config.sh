@@ -43,16 +43,21 @@ check() {
 	else
 		expect "$tmp/kernel" '# CONFIG_AC2100_SDK_HNAT is not set'
 	fi
+	if grep -Eq '^CONFIG_PACKAGE_(luci-app-wrtbwmon|wrtbwmon)=[ym]$' "$tmp/openwrt"; then
+		echo "$variant selects a separate traffic monitor package" >&2
+		exit 1
+	fi
 	case "$variant" in
-		vendor|redmi-vendor|vendor-auto|redmi-auto)
+		vendor|redmi-vendor|vendor-auto|redmi-auto|vendor-legacy)
+			expect "$tmp/openwrt" 'CONFIG_KERNEL_DEBUG_FS=y'
 			expect "$tmp/openwrt" 'CONFIG_PACKAGE_luci-app-ac2100-hnat=y'
 			;;
 		vendor-opt-out)
 			expect "$tmp/openwrt" '# CONFIG_PACKAGE_luci-app-ac2100-hnat is not set'
 			;;
 		*)
-			if grep -Fqx 'CONFIG_PACKAGE_luci-app-ac2100-hnat=y' "$tmp/openwrt"; then
-				echo "$variant unexpectedly installs the HNAT UI" >&2
+			if grep -Fxq 'CONFIG_PACKAGE_luci-app-ac2100-hnat=y' "$tmp/openwrt"; then
+				echo "$variant unexpectedly installs an AC2100 application" >&2
 				exit 1
 			fi
 			;;
@@ -83,5 +88,12 @@ sed '/CONFIG_PACKAGE_luci-app-ac2100-hnat/d' "$vendor" > "$tmp/auto"
 check vendor-auto y "$tmp/auto"
 sed '/CONFIG_PACKAGE_luci-app-ac2100-hnat/d' "$tmp/redmi" > "$tmp/redmi-auto"
 check redmi-auto y "$tmp/redmi-auto"
-{ cat "$tmp/auto"; echo '# CONFIG_PACKAGE_luci-app-ac2100-hnat is not set'; } > "$tmp/opt-out"
+{
+	cat "$tmp/auto"
+	echo '# CONFIG_PACKAGE_luci-app-ac2100-hnat is not set'
+} > "$tmp/opt-out"
 check vendor-opt-out y "$tmp/opt-out"
+
+# Old seeds can still refer to the two packages now shipped inside the app.
+{ cat "$vendor"; echo 'CONFIG_PACKAGE_luci-app-wrtbwmon=y'; echo 'CONFIG_PACKAGE_wrtbwmon=y'; } > "$tmp/legacy"
+check vendor-legacy y "$tmp/legacy"
